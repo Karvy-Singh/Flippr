@@ -13,10 +13,16 @@ Image::~Image() {
   }
 }
 
-bool Image::load(const std::string &path) {
-  data_ = stbi_load(path.c_str(), &width_, &height_, &channels_, 0);
+bool Image::load(const std::string &input) {
+  auto in = input.substr(input.find_last_of('.'));
+  if (in == "hdr") {
+    data_ = stbi_loadf(input.c_str(), &width_, &height_, &channels_, 0);
+
+  } else {
+    data_ = stbi_load(input.c_str(), &width_, &height_, &channels_, 0);
+  }
   if (!data_) {
-    std::cerr << "Failed to load image: " << path << "\n";
+    std::cerr << "Failed to load image: " << input << "\n";
     return false;
   }
   return true;
@@ -30,6 +36,15 @@ bool Image::convert(const std::string &output) const {
   } else if (ext == ".jpg" || ext == ".jpeg") {
     return stbi_write_jpg(output.c_str(), width_, height_, channels_, data_,
                           100) != 0;
+  } else if (ext == ".bmp") {
+    return stbi_write_bmp(output.c_str(), width_, height_, channels_, data_) !=
+           0;
+  } else if (ext == ".hdr") {
+    return stbi_write_hdr(output.c_str(), width_, height_, channels_,
+                          static_cast<float *>(data_)) != 0;
+  } else if (ext == ".tga") {
+    return stbi_write_tga(output.c_str(), width_, height_, channels_, data_) !=
+           0;
   } else {
     std::cerr << "Unsupported format: " << ext << "\n";
     return false;

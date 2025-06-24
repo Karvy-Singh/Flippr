@@ -22,7 +22,7 @@ public:
   Image &operator=(Image &&other) noexcept;
 
 private:
-  unsigned char *data_;
+  void *data_;
   int width_;
   int height_;
   int channels_;
