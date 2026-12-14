@@ -26,7 +26,58 @@ void usage() {
   std::cout << "Usage: flippr convert <input> <output> [--quality 1-100] "
                "[--force]\n"
                "       flippr <input> <output>\n"
+               "       flippr inspect <input>\n"
+               "       flippr plan <input> <output>\n"
                "       flippr --list-formats\n";
+}
+
+int inspect(const std::string &path) {
+  Image image;
+  if (!image.load(path))
+    return 1;
+  std::cout << "File: " << path << "\n"
+            << "Format: " << extension(path) << "\n"
+            << "Dimensions: " << image.width() << "x" << image.height() << "\n"
+            << "Channels: " << image.channels() << "\n"
+            << "Pixel type: " << (image.isHdr() ? "HDR (32-bit float)" : "LDR (8-bit)")
+            << "\n"
+            << "Alpha: " << (image.channels() == 2 || image.channels() == 4
+                                 ? "yes"
+                                 : "no")
+            << "\n";
+  return 0;
+}
+
+int plan(const std::string &input, const std::string &output) {
+  Image image;
+  if (!image.load(input))
+    return 1;
+  const std::string output_format = extension(output);
+  if (!output_formats.count(output_format)) {
+    std::cerr << "Unsupported output format: ." << output_format << '\n';
+    return 2;
+  }
+
+  std::cout << "Conversion analysis\n"
+            << input << " -> " << output << "\n"
+            << "Resolution: preserved\n"
+            << "Encoding: "
+            << (output_format == "jpg" || output_format == "jpeg" ? "lossy"
+                                                                    : "lossless")
+            << "\n"
+            << "Transparency: "
+            << ((output_format == "jpg" || output_format == "jpeg") &&
+                        (image.channels() == 2 || image.channels() == 4)
+                    ? "will be lost"
+                    : "preserved or not present")
+            << "\n"
+            << "HDR: "
+            << (image.isHdr() && output_format != "hdr"
+                    ? "may be clipped when converted to 8-bit"
+                    : "unchanged")
+            << "\n"
+            << "Metadata/color profiles: not preserved by the current backend\n";
+  return 0;
 }
 }
 
@@ -44,6 +95,10 @@ int main(int argc, char *argv[]) {
                  "Output: bmp hdr jpeg jpg png tga\n";
     return 0;
   }
+  if (argc == 3 && std::string(argv[1]) == "inspect")
+    return inspect(argv[2]);
+  if (argc == 4 && std::string(argv[1]) == "plan")
+    return plan(argv[2], argv[3]);
 
   int first = 1;
   if (argc > 1 && std::string(argv[1]) == "convert")
