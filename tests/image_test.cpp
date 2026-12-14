@@ -22,14 +22,17 @@ int main() {
   assert(image.width() == 2);
   assert(image.height() == 1);
   assert(!image.isHdr());
+  assert(image.resize(4, 2));
+  assert(image.width() == 4);
+  assert(image.height() == 2);
   assert(image.convert(png.string()));
   assert(image.convert(hdr.string()));
 
   Image hdr_image;
   assert(hdr_image.load(hdr.string()));
   assert(hdr_image.isHdr());
-  assert(hdr_image.width() == 2);
-  assert(hdr_image.height() == 1);
+  assert(hdr_image.width() == 4);
+  assert(hdr_image.height() == 2);
   assert(hdr_image.convert((directory / "roundtrip.png").string()));
 
   std::filesystem::remove_all(directory);
