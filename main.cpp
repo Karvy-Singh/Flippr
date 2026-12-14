@@ -4,15 +4,44 @@
 #include <cctype>
 #include <filesystem>
 #include <iostream>
-#include <set>
 #include <string>
 
 namespace {
-const std::set<std::string> input_formats = {
-    "bmp", "dib", "gif", "hdr", "jpeg", "jpg", "jpe", "pgm",
-    "pic", "png", "ppm", "psd", "tga"};
-const std::set<std::string> output_formats = {"bmp", "hdr", "jpeg", "jpg",
-                                              "png", "tga"};
+struct Format {
+  const char *name;
+  bool input;
+  bool output;
+};
+
+constexpr Format formats[] = {
+    {"bmp", true, true},   {"dib", true, false},
+    {"gif", true, false},  {"hdr", true, true},
+    {"jpeg", true, true},  {"jpg", true, true},
+    {"jpe", true, false},  {"pgm", true, false},
+    {"pic", true, false},  {"png", true, true},
+    {"ppm", true, false},  {"psd", true, false},
+    {"tga", true, true},
+};
+
+bool supports(const std::string &name, bool output) {
+  for (const auto &format : formats)
+    if (name == format.name)
+      return output ? format.output : format.input;
+  return false;
+}
+
+void print_formats(bool output) {
+  bool first = true;
+  for (const auto &format : formats) {
+    if ((output && !format.output) || (!output && !format.input))
+      continue;
+    if (!first)
+      std::cout << ' ';
+    std::cout << format.name;
+    first = false;
+  }
+  std::cout << '\n';
+}
 
 std::string extension(const std::string &path) {
   std::string result = std::filesystem::path(path).extension().string();
@@ -56,7 +85,7 @@ int plan(const std::string &input, const std::string &output) {
   if (!image.load(input))
     return 1;
   const std::string output_format = extension(output);
-  if (!output_formats.count(output_format)) {
+  if (!supports(output_format, true)) {
     std::cerr << "Unsupported output format: ." << output_format << '\n';
     return 2;
   }
@@ -145,8 +174,10 @@ int main(int argc, char *argv[]) {
     return 0;
   }
   if (argc == 2 && std::string(argv[1]) == "--list-formats") {
-    std::cout << "Input: bmp dib gif hdr jpeg jpg jpe pgm pic png ppm psd tga\n"
-                 "Output: bmp hdr jpeg jpg png tga\n";
+    std::cout << "Input: ";
+    print_formats(false);
+    std::cout << "Output: ";
+    print_formats(true);
     return 0;
   }
   if (argc == 3 && std::string(argv[1]) == "inspect")
@@ -186,11 +217,11 @@ int main(int argc, char *argv[]) {
 
   const std::string in_ext = extension(input);
   const std::string out_ext = extension(output);
-  if (!input_formats.count(in_ext)) {
+  if (!supports(in_ext, false)) {
     std::cerr << "Unsupported input format: ." << in_ext << '\n';
     return 2;
   }
-  if (!output_formats.count(out_ext)) {
+  if (!supports(out_ext, true)) {
     std::cerr << "Unsupported output format: ." << out_ext << '\n';
     return 2;
   }
