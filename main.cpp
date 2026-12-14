@@ -1,3 +1,4 @@
+#include "history.h"
 #include "img/img.h"
 #include <algorithm>
 #include <cctype>
@@ -28,6 +29,7 @@ void usage() {
                "       flippr <input> <output>\n"
                "       flippr inspect <input>\n"
                "       flippr plan <input> <output>\n"
+               "       flippr history <input>\n"
                "       flippr --list-formats\n";
 }
 
@@ -79,6 +81,53 @@ int plan(const std::string &input, const std::string &output) {
             << "Metadata/color profiles: not preserved by the current backend\n";
   return 0;
 }
+
+int resize_image(int argc, char *argv[]) {
+  if (argc < 5) {
+    usage();
+    return 2;
+  }
+  const std::string input = argv[2];
+  const std::string output = argv[3];
+  int width = 0;
+  int height = 0;
+  int quality = 90;
+  bool force = false;
+  for (int i = 4; i < argc; ++i) {
+    const std::string option = argv[i];
+    if ((option == "--width" || option == "--height") && i + 1 < argc) {
+      int &value = option == "--width" ? width : height;
+      value = std::stoi(argv[++i]);
+    } else if (option == "--quality" && i + 1 < argc) {
+      quality = std::stoi(argv[++i]);
+    } else if (option == "--force") {
+      force = true;
+    } else {
+      std::cerr << "Unknown or incomplete option: " << option << '\n';
+      return 2;
+    }
+  }
+  if (width <= 0 && height <= 0) {
+    std::cerr << "Specify --width or --height\n";
+    return 2;
+  }
+  Image image;
+  if (!image.load(input))
+    return 1;
+  if (width <= 0)
+    width = image.width() * height / image.height();
+  if (height <= 0)
+    height = image.height() * width / image.width();
+  if (!image.resize(width, height) ||
+      (std::filesystem::exists(output) && !force) ||
+      !image.convert(output, quality)) {
+    std::cerr << "Failed to resize/write image: " << output << '\n';
+    return 1;
+  }
+  std::cout << "Resized " << input << " -> " << output << '\n';
+  History::record(output, "resize", input + " -> " + output);
+  return 0;
+}
 }
 
 int main(int argc, char *argv[]) {
@@ -99,6 +148,10 @@ int main(int argc, char *argv[]) {
     return inspect(argv[2]);
   if (argc == 4 && std::string(argv[1]) == "plan")
     return plan(argv[2], argv[3]);
+  if (argc == 3 && std::string(argv[1]) == "history")
+    return History::print(argv[2]) ? 0 : 1;
+  if (argc > 1 && std::string(argv[1]) == "resize")
+    return resize_image(argc, argv);
 
   int first = 1;
   if (argc > 1 && std::string(argv[1]) == "convert")
@@ -155,6 +208,7 @@ int main(int argc, char *argv[]) {
     return 1;
   }
 
+  History::record(output, "convert", input + " -> " + output);
   std::cout << "Converted " << input << " -> " << output << '\n';
   return 0;
 }
