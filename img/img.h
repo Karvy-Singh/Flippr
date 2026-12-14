@@ -1,10 +1,9 @@
 #ifndef IMAGE_H
 #define IMAGE_H
 
-#include "stb_image.h"
-#include "stb_image_write.h"
-#include <iostream>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 class Image {
 public:
@@ -12,8 +11,12 @@ public:
   ~Image();
 
   bool load(const std::string &path);
+  bool convert(const std::string &output, int quality = 90) const;
 
-  bool convert(const std::string &output) const;
+  int width() const { return width_; }
+  int height() const { return height_; }
+  int channels() const { return channels_; }
+  bool isHdr() const { return hdr_; }
 
   Image(const Image &) = delete;
   Image &operator=(const Image &) = delete;
@@ -22,10 +25,12 @@ public:
   Image &operator=(Image &&other) noexcept;
 
 private:
-  void *data_;
+  std::vector<std::uint8_t> ldr_;
+  std::vector<float> hdr_data_;
   int width_;
   int height_;
   int channels_;
+  bool hdr_;
 };
 
 #endif

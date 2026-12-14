@@ -1,62 +1,105 @@
 #include "img/img.h"
 #include <algorithm>
+#include <cctype>
+#include <filesystem>
 #include <iostream>
+#include <set>
 #include <string>
-#include <unordered_set>
 
-using namespace std;
+namespace {
+const std::set<std::string> input_formats = {
+    "bmp", "dib", "gif", "hdr", "jpeg", "jpg", "jpe", "pgm",
+    "pic", "png", "ppm", "psd", "tga"};
+const std::set<std::string> output_formats = {"bmp", "hdr", "jpeg", "jpg",
+                                              "png", "tga"};
 
-static bool isImageFormat(const string &ext) {
-  static const unordered_set<string> formats = {
-      "bmp",  "dib",  "jpeg", "jpg", "jpe", "jp2", "png",
-      "webp", "tiff", "tif",  "gif", "hdr", "pic"};
-  string e = ext;
-  transform(e.begin(), e.end(), e.begin(), ::tolower);
-  return formats.count(e) > 0;
+std::string extension(const std::string &path) {
+  std::string result = std::filesystem::path(path).extension().string();
+  if (!result.empty())
+    result.erase(result.begin());
+  std::transform(result.begin(), result.end(), result.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return result;
+}
+
+void usage() {
+  std::cout << "Usage: flippr convert <input> <output> [--quality 1-100] "
+               "[--force]\n"
+               "       flippr <input> <output>\n"
+               "       flippr --list-formats\n";
+}
 }
 
 int main(int argc, char *argv[]) {
-  if (argc < 3) {
-    cerr << "Format: flippr {input.xxx} {output.xxx}\n";
-    return 1;
+  if (argc == 2 && std::string(argv[1]) == "--help") {
+    usage();
+    return 0;
+  }
+  if (argc == 2 && std::string(argv[1]) == "--version") {
+    std::cout << "Flippr 0.1.0\n";
+    return 0;
+  }
+  if (argc == 2 && std::string(argv[1]) == "--list-formats") {
+    std::cout << "Input: bmp dib gif hdr jpeg jpg jpe pgm pic png ppm psd tga\n"
+                 "Output: bmp hdr jpeg jpg png tga\n";
+    return 0;
   }
 
-  string inputFile = argv[1];
-  string outputFile = argv[2];
-
-  auto posIn = inputFile.find_last_of('.');
-  auto posOut = outputFile.find_last_of('.');
-
-  if (posIn == string::npos || posOut == string::npos) {
-    cerr << "Invalid filenames (no extension found)\n";
-    return 1;
+  int first = 1;
+  if (argc > 1 && std::string(argv[1]) == "convert")
+    first++;
+  if (argc < first + 2) {
+    usage();
+    return 2;
   }
 
-  string inExt = inputFile.substr(posIn + 1);
-  string outExt = outputFile.substr(posOut + 1);
+  const std::string input = argv[first];
+  const std::string output = argv[first + 1];
+  int quality = 90;
+  bool force = false;
+  for (int i = first + 2; i < argc; ++i) {
+    std::string option = argv[i];
+    if (option == "--force") {
+      force = true;
+    } else if (option == "--quality" && i + 1 < argc) {
+      quality = std::stoi(argv[++i]);
+    } else {
+      std::cerr << "Unknown option: " << option << '\n';
+      return 2;
+    }
+  }
 
-  if (!isImageFormat(inExt)) {
-    cerr << "Unsupported input format: ." << inExt << "\n";
-    return 1;
+  const std::string in_ext = extension(input);
+  const std::string out_ext = extension(output);
+  if (!input_formats.count(in_ext)) {
+    std::cerr << "Unsupported input format: ." << in_ext << '\n';
+    return 2;
+  }
+  if (!output_formats.count(out_ext)) {
+    std::cerr << "Unsupported output format: ." << out_ext << '\n';
+    return 2;
+  }
+  if (quality < 1 || quality > 100) {
+    std::cerr << "Quality must be between 1 and 100\n";
+    return 2;
+  }
+  if (std::filesystem::absolute(input) == std::filesystem::absolute(output)) {
+    std::cerr << "Input and output must be different files\n";
+    return 2;
+  }
+  if (std::filesystem::exists(output) && !force) {
+    std::cerr << "Output already exists; use --force to overwrite\n";
+    return 2;
   }
 
   Image image;
-  if (!image.load(inputFile)) {
-    cerr << "Failed to load image: " << inputFile << "\n";
+  if (!image.load(input))
+    return 1;
+  if (!image.convert(output, quality)) {
+    std::cerr << "Failed to write image: " << output << '\n';
     return 1;
   }
 
-  if (!isImageFormat(outExt)) {
-    cerr << "Unsupported output format: ." << outExt << "\n";
-    return 1;
-  }
-
-  if (!image.convert(outputFile)) {
-    cerr << "Failed to convert/save image to: " << outputFile << "\n";
-    return 1;
-  }
-
-  cout << "Converted " << inputFile << " → " << outputFile
-       << " successfully.\n";
+  std::cout << "Converted " << input << " -> " << output << '\n';
   return 0;
 }
