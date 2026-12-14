@@ -1,2 +1,27 @@
 # Flippr
-A lightweight CLI tool for file format conversions. 
+
+Flippr is a cross-platform command-line image conversion tool.
+
+## Build
+
+```sh
+cmake -S . -B build
+cmake --build build
+```
+
+The executable is created at `build/flippr` (or `build/Debug/flippr.exe` on
+Windows).
+
+## Current status
+
+The current conversion core supports PNG, JPEG, BMP, TGA, and HDR output.
+Input support also includes formats provided by `stb_image`. Metadata and
+animation are not preserved yet.
+
+## Usage
+
+```sh
+flippr input.png output.jpg
+```
+
+Run `flippr` without arguments for usage information.
