@@ -30,6 +30,7 @@ void usage() {
                "       flippr inspect <input>\n"
                "       flippr plan <input> <output>\n"
                "       flippr history <input>\n"
+               "       flippr undo <input>\n"
                "       flippr --list-formats\n";
 }
 
@@ -118,6 +119,10 @@ int resize_image(int argc, char *argv[]) {
     width = image.width() * height / image.height();
   if (height <= 0)
     height = image.height() * width / image.width();
+  if (force && !History::backup(output)) {
+    std::cerr << "Could not back up existing output\n";
+    return 1;
+  }
   if (!image.resize(width, height) ||
       (std::filesystem::exists(output) && !force) ||
       !image.convert(output, quality)) {
@@ -150,6 +155,8 @@ int main(int argc, char *argv[]) {
     return plan(argv[2], argv[3]);
   if (argc == 3 && std::string(argv[1]) == "history")
     return History::print(argv[2]) ? 0 : 1;
+  if (argc == 3 && std::string(argv[1]) == "undo")
+    return History::undo(argv[2]) ? 0 : 1;
   if (argc > 1 && std::string(argv[1]) == "resize")
     return resize_image(argc, argv);
 
@@ -198,6 +205,10 @@ int main(int argc, char *argv[]) {
   if (std::filesystem::exists(output) && !force) {
     std::cerr << "Output already exists; use --force to overwrite\n";
     return 2;
+  }
+  if (force && !History::backup(output)) {
+    std::cerr << "Could not back up existing output\n";
+    return 1;
   }
 
   Image image;

@@ -22,6 +22,10 @@ animation are not preserved yet.
 
 ```sh
 flippr input.png output.jpg
+flippr inspect input.png
+flippr plan input.png output.jpg
+flippr history output.jpg
+flippr undo output.jpg
 ```
 
 Run `flippr` without arguments for usage information.

@@ -3,14 +3,28 @@
 #include <ctime>
 #include <fstream>
 #include <iostream>
+#include <filesystem>
 
 namespace {
 std::string history_file(const std::string &file) {
   return file + ".flippr-history";
 }
+std::string backup_file(const std::string &file) {
+  return file + ".flippr-backup";
+}
 }
 
 namespace History {
+bool backup(const std::string &file) {
+  if (!std::filesystem::exists(file))
+    return true;
+  std::error_code error;
+  std::filesystem::copy_file(file, backup_file(file),
+                             std::filesystem::copy_options::overwrite_existing,
+                             error);
+  return !error;
+}
+
 bool record(const std::string &file, const std::string &operation,
             const std::string &details) {
   std::ofstream output(history_file(file), std::ios::app);
@@ -33,5 +47,22 @@ bool print(const std::string &file) {
   }
   std::cout << input.rdbuf();
   return true;
+}
+
+bool undo(const std::string &file) {
+  if (!std::filesystem::exists(file)) {
+    std::cerr << "No file to undo: " << file << '\n';
+    return false;
+  }
+  const std::string backup_path = backup_file(file);
+  if (std::filesystem::exists(backup_path)) {
+    std::error_code error;
+    std::filesystem::copy_file(
+        backup_path, file, std::filesystem::copy_options::overwrite_existing,
+        error);
+    std::filesystem::remove(backup_path);
+    return !error;
+  }
+  return std::filesystem::remove(file);
 }
 }
