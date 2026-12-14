@@ -18,6 +18,8 @@ The current conversion core supports PNG, JPEG, BMP, TGA, and HDR output.
 Input support also includes formats provided by `stb_image`. Metadata and
 animation are not preserved yet.
 
+See [format support](docs/formats.md) for the complete matrix.
+
 ## Usage
 
 ```sh
