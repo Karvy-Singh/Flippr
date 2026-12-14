@@ -102,6 +102,40 @@ bool Image::convert(const std::string &output, int quality) const {
   return false;
 }
 
+bool Image::resize(int width, int height) {
+  if (width <= 0 || height <= 0 || width_ <= 0 || height_ <= 0)
+    return false;
+  const int channels = channels_;
+  if (hdr_) {
+    std::vector<float> result(width * height * channels);
+    for (int y = 0; y < height; ++y) {
+      const int source_y = y * height_ / height;
+      for (int x = 0; x < width; ++x) {
+        const int source_x = x * width_ / width;
+        for (int c = 0; c < channels; ++c)
+          result[(y * width + x) * channels + c] =
+              hdr_data_[(source_y * width_ + source_x) * channels + c];
+      }
+    }
+    hdr_data_ = std::move(result);
+  } else {
+    std::vector<std::uint8_t> result(width * height * channels);
+    for (int y = 0; y < height; ++y) {
+      const int source_y = y * height_ / height;
+      for (int x = 0; x < width; ++x) {
+        const int source_x = x * width_ / width;
+        for (int c = 0; c < channels; ++c)
+          result[(y * width + x) * channels + c] =
+              ldr_[(source_y * width_ + source_x) * channels + c];
+      }
+    }
+    ldr_ = std::move(result);
+  }
+  width_ = width;
+  height_ = height;
+  return true;
+}
+
 Image::Image(Image &&other) noexcept
     : ldr_(std::move(other.ldr_)), hdr_data_(std::move(other.hdr_data_)),
       width_(other.width_), height_(other.height_), channels_(other.channels_),

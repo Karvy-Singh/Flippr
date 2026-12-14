@@ -12,6 +12,7 @@ public:
 
   bool load(const std::string &path);
   bool convert(const std::string &output, int quality = 90) const;
+  bool resize(int width, int height);
 
   int width() const { return width_; }
   int height() const { return height_; }
