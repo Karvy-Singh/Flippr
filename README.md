@@ -31,3 +31,23 @@ flippr undo output.jpg
 ```
 
 Run `flippr` without arguments for usage information.
+
+### HDR to 8-bit
+
+Use the same options with `plan` to preview the settings and with `convert`
+or its shorthand to write a PNG, JPEG, BMP, or TGA:
+
+```sh
+flippr plan sunset.hdr sunset.png --exposure -1 --tone-map reinhard
+flippr sunset.hdr sunset.png --exposure -1 --tone-map reinhard
+```
+
+1. `--exposure` accepts decimal values from -128 to 128 EV (default 0).
+   Each extra stop doubles the RGB values, so -1 EV halves them.
+2. `--tone-map clamp` (default) clips each channel to [0, 1], preserving
+   the previous output. Use `--tone-map reinhard` to compress highlights
+   instead. It maps each nonnegative channel `x` to `x / (1 + x)`.
+
+Flippr rounds the result to the nearest 8-bit value. For example, at 0 EV,
+brightness levels 1, 2 and 4 all become 255 with clamp, or 128, 170 and
+204 with Reinhard. HDR options are rejected for other conversions.

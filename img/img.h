@@ -5,13 +5,21 @@
 #include <string>
 #include <vector>
 
+enum class ToneMap { Clamp, Reinhard };
+
+struct HdrOptions {
+  double exposure = 0;
+  ToneMap tone_map = ToneMap::Clamp;
+};
+
 class Image {
 public:
   Image();
   ~Image();
 
   bool load(const std::string &path);
-  bool convert(const std::string &output, int quality = 90) const;
+  bool convert(const std::string &output, int quality = 90,
+               HdrOptions hdr = {}) const;
   bool resize(int width, int height);
 
   int width() const { return width_; }

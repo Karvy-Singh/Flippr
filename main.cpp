@@ -2,8 +2,10 @@
 #include "img/img.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -54,13 +56,23 @@ std::string extension(const std::string &path) {
 
 void usage() {
   std::cout << "Usage: flippr convert <input> <output> [--quality 1-100] "
-               "[--force]\n"
-               "       flippr <input> <output>\n"
+               "[--force] [HDR options]\n"
+               "       flippr <input> <output> [HDR options]\n"
                "       flippr inspect <input>\n"
-               "       flippr plan <input> <output>\n"
+               "       flippr plan <input> <output> [HDR options]\n"
                "       flippr history <input>\n"
                "       flippr undo <input>\n"
-               "       flippr --list-formats\n";
+               "       flippr --list-formats\n"
+               "HDR to 8-bit: --exposure <EV> --tone-map clamp|reinhard "
+               "(defaults: 0, clamp)\n";
+}
+
+bool parse_exposure(const std::string &text, double &value) {
+  if (text.find_first_not_of("0123456789+-.eE") != std::string::npos)
+    return false;
+  std::istringstream input(text);
+  return (input >> value) && input.eof() && std::isfinite(value) &&
+         std::abs(value) <= 128;
 }
 
 int inspect(const std::string &path) {
@@ -80,15 +92,9 @@ int inspect(const std::string &path) {
   return 0;
 }
 
-int plan(const std::string &input, const std::string &output) {
-  Image image;
-  if (!image.load(input))
-    return 1;
+int plan(const Image &image, const std::string &input,
+         const std::string &output, const std::string &exposure, ToneMap mode) {
   const std::string output_format = extension(output);
-  if (!supports(output_format, true)) {
-    std::cerr << "Unsupported output format: ." << output_format << '\n';
-    return 2;
-  }
 
   std::cout << "Conversion analysis\n"
             << input << " -> " << output << "\n"
@@ -102,13 +108,19 @@ int plan(const std::string &input, const std::string &output) {
                         (image.channels() == 2 || image.channels() == 4)
                     ? "will be lost"
                     : "preserved or not present")
-            << "\n"
-            << "HDR: "
-            << (image.isHdr() && output_format != "hdr"
-                    ? "may be clipped when converted to 8-bit"
-                    : "unchanged")
-            << "\n"
-            << "Metadata/color profiles: not preserved by the current backend\n";
+            << "\n";
+  if (image.isHdr() && output_format != "hdr") {
+    const bool clamp = mode == ToneMap::Clamp;
+    std::cout << "HDR: "
+              << (clamp ? "may be clipped when converted to 8-bit"
+                        : "tone mapped to 8-bit")
+              << "\nExposure: " << exposure << " EV\n"
+              << "Tone mapping: " << (clamp ? "clamp" : "reinhard") << '\n';
+  } else {
+    std::cout << "HDR: unchanged\n";
+  }
+  std::cout << "Metadata/color profiles: not preserved by the current backend"
+            << '\n';
   return 0;
 }
 
@@ -182,8 +194,6 @@ int main(int argc, char *argv[]) {
   }
   if (argc == 3 && std::string(argv[1]) == "inspect")
     return inspect(argv[2]);
-  if (argc == 4 && std::string(argv[1]) == "plan")
-    return plan(argv[2], argv[3]);
   if (argc == 3 && std::string(argv[1]) == "history")
     return History::print(argv[2]) ? 0 : 1;
   if (argc == 3 && std::string(argv[1]) == "undo")
@@ -191,9 +201,9 @@ int main(int argc, char *argv[]) {
   if (argc > 1 && std::string(argv[1]) == "resize")
     return resize_image(argc, argv);
 
-  int first = 1;
-  if (argc > 1 && std::string(argv[1]) == "convert")
-    first++;
+  const std::string command = argc > 1 ? argv[1] : "";
+  const bool planning = command == "plan";
+  const int first = planning || command == "convert" ? 2 : 1;
   if (argc < first + 2) {
     usage();
     return 2;
@@ -203,14 +213,40 @@ int main(int argc, char *argv[]) {
   const std::string output = argv[first + 1];
   int quality = 90;
   bool force = false;
+  HdrOptions hdr;
+  std::string exposure = "0";
+  bool hdr_requested = false;
   for (int i = first + 2; i < argc; ++i) {
-    std::string option = argv[i];
-    if (option == "--force") {
+    const std::string option = argv[i];
+    if (option == "--exposure" && i + 1 < argc) {
+      exposure = argv[++i];
+      if (!parse_exposure(exposure, hdr.exposure)) {
+        std::cerr << "Exposure must be between -128 and 128 EV\n";
+        return 2;
+      }
+      hdr_requested = true;
+    } else if (option == "--tone-map" && i + 1 < argc) {
+      const std::string mode = argv[++i];
+      if (mode == "clamp")
+        hdr.tone_map = ToneMap::Clamp;
+      else if (mode == "reinhard")
+        hdr.tone_map = ToneMap::Reinhard;
+      else {
+        std::cerr << "Tone mapping must be clamp or reinhard\n";
+        return 2;
+      }
+      hdr_requested = true;
+    } else if (!planning && option == "--force") {
       force = true;
-    } else if (option == "--quality" && i + 1 < argc) {
-      quality = std::stoi(argv[++i]);
+    } else if (!planning && option == "--quality" && i + 1 < argc) {
+      std::istringstream value(argv[++i]);
+      if (!(value >> quality) || !(value >> std::ws).eof() ||
+          quality < 1 || quality > 100) {
+        std::cerr << "Quality must be between 1 and 100\n";
+        return 2;
+      }
     } else {
-      std::cerr << "Unknown option: " << option << '\n';
+      std::cerr << "Unknown or incomplete option: " << option << '\n';
       return 2;
     }
   }
@@ -225,27 +261,30 @@ int main(int argc, char *argv[]) {
     std::cerr << "Unsupported output format: ." << out_ext << '\n';
     return 2;
   }
-  if (quality < 1 || quality > 100) {
-    std::cerr << "Quality must be between 1 and 100\n";
-    return 2;
-  }
-  if (std::filesystem::absolute(input) == std::filesystem::absolute(output)) {
+  if (!planning &&
+      std::filesystem::absolute(input) == std::filesystem::absolute(output)) {
     std::cerr << "Input and output must be different files\n";
     return 2;
   }
-  if (std::filesystem::exists(output) && !force) {
+  if (!planning && std::filesystem::exists(output) && !force) {
     std::cerr << "Output already exists; use --force to overwrite\n";
     return 2;
   }
+  Image image;
+  if (!image.load(input))
+    return 1;
+  if (hdr_requested && (!image.isHdr() || out_ext == "hdr")) {
+    std::cerr << "HDR options require HDR input and 8-bit output\n";
+    return 2;
+  }
+  if (planning)
+    return plan(image, input, output, exposure, hdr.tone_map);
   if (force && !History::backup(output)) {
     std::cerr << "Could not back up existing output\n";
     return 1;
   }
 
-  Image image;
-  if (!image.load(input))
-    return 1;
-  if (!image.convert(output, quality)) {
+  if (!image.convert(output, quality, hdr)) {
     std::cerr << "Failed to write image: " << output << '\n';
     return 1;
   }

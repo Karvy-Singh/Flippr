@@ -1,8 +1,8 @@
 #include "img.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <iostream>
-#include <limits>
 #include <string>
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -10,10 +10,6 @@
 #include "stb_image_write.h"
 
 namespace {
-float clamp(float value) {
-  return std::max(0.0f, std::min(1.0f, value));
-}
-
 std::string extension(const std::string &path) {
   const auto dot = path.find_last_of('.');
   if (dot == std::string::npos)
@@ -60,7 +56,8 @@ bool Image::load(const std::string &input) {
   return true;
 }
 
-bool Image::convert(const std::string &output, int quality) const {
+bool Image::convert(const std::string &output, int quality,
+                    HdrOptions hdr) const {
   const std::string ext = extension(output);
   if (ext == "hdr") {
     std::vector<float> data;
@@ -77,12 +74,15 @@ bool Image::convert(const std::string &output, int quality) const {
 
   std::vector<std::uint8_t> data;
   if (hdr_) {
+    const double scale = std::exp2(hdr.exposure);
     data.resize(hdr_data_.size());
-    std::transform(hdr_data_.begin(), hdr_data_.end(), data.begin(),
-                   [](float value) {
-                     return static_cast<std::uint8_t>(clamp(value) * 255.0f +
-                                                      0.5f);
-                   });
+    auto to_byte = [scale, hdr](float value) {
+      double x = std::max(0.0, value * scale);
+      if (hdr.tone_map == ToneMap::Reinhard && std::isfinite(x))
+        x /= 1.0 + x;
+      return static_cast<std::uint8_t>(std::min(x, 1.0) * 255 + 0.5);
+    };
+    std::transform(hdr_data_.begin(), hdr_data_.end(), data.begin(), to_byte);
   } else {
     data = ldr_;
   }
