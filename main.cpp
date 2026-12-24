@@ -23,6 +23,9 @@ constexpr Format formats[] = {
     {"pic", true, false},  {"png", true, true},
     {"ppm", true, false},  {"psd", true, false},
     {"tga", true, true},
+#ifdef FLIPPR_HAS_TIFF
+    {"tif", true, true},   {"tiff", true, true},
+#endif
 };
 
 bool supports(const std::string &name, bool output) {

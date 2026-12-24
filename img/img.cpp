@@ -8,6 +8,9 @@
 #include "stb_image.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
+#ifdef FLIPPR_HAS_TIFF
+#include "tiff_io.h"
+#endif
 
 namespace {
 std::string extension(const std::string &path) {
@@ -30,6 +33,22 @@ bool Image::load(const std::string &input) {
   hdr_data_.clear();
   width_ = height_ = channels_ = 0;
   hdr_ = stbi_is_hdr(input.c_str()) != 0;
+
+#ifdef FLIPPR_HAS_TIFF
+  if (Tiff::detect(input)) {
+    Tiff::Pixels pixels;
+    const std::string error = Tiff::read(input, pixels);
+    if (!error.empty()) {
+      std::cerr << "Failed to load image: " << input << " (" << error << ")\n";
+      return false;
+    }
+    ldr_ = std::move(pixels.data);
+    width_ = pixels.width;
+    height_ = pixels.height;
+    channels_ = pixels.channels;
+    return true;
+  }
+#endif
 
   if (hdr_) {
     float *data = stbi_loadf(input.c_str(), &width_, &height_, &channels_, 0);
@@ -99,6 +118,10 @@ bool Image::convert(const std::string &output, int quality,
   if (ext == "tga")
     return stbi_write_tga(output.c_str(), width_, height_, channels_,
                           data.data()) != 0;
+#ifdef FLIPPR_HAS_TIFF
+  if (ext == "tif" || ext == "tiff")
+    return Tiff::write(output, {std::move(data), width_, height_, channels_});
+#endif
   return false;
 }
 

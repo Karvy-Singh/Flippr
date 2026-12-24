@@ -12,9 +12,13 @@ cmake --build build
 The executable is created at `build/flippr` (or `build/Debug/flippr.exe` on
 Windows).
 
+TIFF support uses [libtiff](https://libtiff.gitlab.io/libtiff/). CMake uses the
+installed copy, or downloads a pinned version when there is none. Add
+`-DFLIPPR_TIFF=OFF` to build without TIFF.
+
 ## Current status
 
-The current conversion core supports PNG, JPEG, BMP, TGA, and HDR output.
+The current conversion core supports PNG, JPEG, BMP, TGA, TIFF, and HDR output.
 Input support also includes formats provided by `stb_image`. Metadata and
 animation are not preserved yet.
 
@@ -35,7 +39,7 @@ Run `flippr` without arguments for usage information.
 ### HDR to 8-bit
 
 Use the same options with `plan` to preview the settings and with `convert`
-or its shorthand to write a PNG, JPEG, BMP, or TGA:
+or its shorthand to write a PNG, JPEG, BMP, TGA, or TIFF:
 
 ```sh
 flippr plan sunset.hdr sunset.png --exposure -1 --tone-map reinhard
