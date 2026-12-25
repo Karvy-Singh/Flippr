@@ -4,13 +4,6 @@ Flippr is a cross-platform command-line image conversion tool.
 
 ## Build
 
-Building Flippr requires a C compiler, a C++17 compiler, and CMake 3.16
-or newer (3.17 on macOS). CMake downloads libwebp 1.6.0 during setup
-and builds it alongside Flippr. If the download fails, configuration stops.
-For an offline build, add
-`-DFETCHCONTENT_SOURCE_DIR_LIBWEBP=/absolute/path/to/libwebp-1.6.0` to the
-first command, pointing to the unpacked [source archive](https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz).
-
 ```sh
 cmake -S . -B build
 cmake --build build
