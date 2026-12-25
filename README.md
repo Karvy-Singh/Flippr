@@ -14,7 +14,7 @@ Windows).
 
 ## Current status
 
-The current conversion core supports PNG, JPEG, BMP, TGA, and HDR output.
+The current conversion core supports PNG, JPEG, BMP, TGA, HDR, and WebP output.
 Input support also includes formats provided by `stb_image`. Metadata and
 animation are not preserved yet.
 
@@ -24,6 +24,8 @@ See [format support](docs/formats.md) for the complete matrix.
 
 ```sh
 flippr input.png output.jpg
+flippr convert logo.png logo.webp --quality 80
+flippr logo.webp preview.png
 flippr inspect input.png
 flippr plan input.png output.jpg
 flippr history output.jpg
@@ -32,10 +34,14 @@ flippr undo output.jpg
 
 Run `flippr` without arguments for usage information.
 
+Flippr reads static lossy and lossless WebP images. WebP output preserves
+transparency and uses lossy compression even at quality 100. The default
+quality is 90 and the accepted range is 1–100.
+
 ### HDR to 8-bit
 
 Use the same options with `plan` to preview the settings and with `convert`
-or its shorthand to write a PNG, JPEG, BMP, or TGA:
+or its shorthand to write a PNG, JPEG, BMP, TGA, or WebP:
 
 ```sh
 flippr plan sunset.hdr sunset.png --exposure -1 --tone-map reinhard

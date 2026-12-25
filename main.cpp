@@ -22,7 +22,7 @@ constexpr Format formats[] = {
     {"jpe", true, false},  {"pgm", true, false},
     {"pic", true, false},  {"png", true, true},
     {"ppm", true, false},  {"psd", true, false},
-    {"tga", true, true},
+    {"tga", true, true},   {"webp", true, true},
 };
 
 bool supports(const std::string &name, bool output) {
@@ -95,17 +95,16 @@ int inspect(const std::string &path) {
 int plan(const Image &image, const std::string &input,
          const std::string &output, const std::string &exposure, ToneMap mode) {
   const std::string output_format = extension(output);
+  const bool jpeg = output_format == "jpg" || output_format == "jpeg";
 
   std::cout << "Conversion analysis\n"
             << input << " -> " << output << "\n"
             << "Resolution: preserved\n"
             << "Encoding: "
-            << (output_format == "jpg" || output_format == "jpeg" ? "lossy"
-                                                                    : "lossless")
+            << (jpeg || output_format == "webp" ? "lossy" : "lossless")
             << "\n"
             << "Transparency: "
-            << ((output_format == "jpg" || output_format == "jpeg") &&
-                        (image.channels() == 2 || image.channels() == 4)
+            << (jpeg && (image.channels() == 2 || image.channels() == 4)
                     ? "will be lost"
                     : "preserved or not present")
             << "\n";

@@ -9,13 +9,17 @@
 | BMP | Yes | Basic bitmap output |
 | TGA | Yes | Basic TGA output |
 | HDR | Yes | 32-bit floating-point conversion |
+| WebP | Yes | Lossy RGB with lossless alpha, quality 1–100 (default 90) |
 
 ## Input
 
 PNG, JPEG, BMP, TGA, HDR, GIF, PSD, PIC, and binary PNM files can be read
 through the bundled image decoder.
 
+Static WebP images (lossy or lossless) are decoded as RGB or RGBA by
+libwebp. Animated WebP files are rejected.
+
 GIF animation, PSD extra channels, image metadata, and color profiles are not
 preserved.
 
-WebP and TIFF are planned backend additions and are not currently supported.
+TIFF is not currently supported.
