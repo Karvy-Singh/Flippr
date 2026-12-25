@@ -19,6 +19,22 @@ add_library(flippr_image STATIC img/img.cpp)
 target_include_directories(flippr_image PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(flippr_image PRIVATE webp)
 
+option(FLIPPR_ENABLE_TIFF "Enable single-page TIFF input and output" ON)
+if(FLIPPR_ENABLE_TIFF)
+  # libtiff uses older CMake policies. Honour the options below as a subproject.
+  set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+  foreach(component tools tests contrib docs cxx)
+    set(tiff-${component} OFF)
+  endforeach()
+  set(webp OFF) # TIFF's optional WebP codec is independent of Flippr's backend.
+  FetchContent_Declare(libtiff
+    URL https://download.osgeo.org/libtiff/tiff-4.7.2.tar.gz
+    URL_HASH SHA256=672bd7d10aee4606171afb864f3570b83340f6a33e2c186dc0512f7145ffdf6a)
+  FetchContent_MakeAvailable(libtiff)
+  target_link_libraries(flippr_image PRIVATE TIFF::tiff)
+  target_compile_definitions(flippr_image PUBLIC FLIPPR_HAS_TIFF)
+endif()
+
 add_executable(flippr main.cpp history.cpp)
 target_link_libraries(flippr PRIVATE flippr_image)
 
@@ -38,4 +54,14 @@ if(BUILD_TESTING)
   add_test(NAME webp_plan COMMAND flippr plan plan-input.webp preview.webp)
   set_tests_properties(webp_plan PROPERTIES FIXTURES_REQUIRED plan_inputs
     PASS_REGULAR_EXPRESSION "Encoding: lossy[\r\n]+Transparency: preserved or not present")
+
+  if(FLIPPR_ENABLE_TIFF)
+    target_link_libraries(flippr_tests PRIVATE TIFF::tiff)
+    add_test(NAME tiff_plan COMMAND flippr plan plan-input.webp preview.tiff)
+    set_tests_properties(tiff_plan PROPERTIES FIXTURES_REQUIRED plan_inputs
+      PASS_REGULAR_EXPRESSION "Encoding: lossless[\r\n]+Transparency: preserved or not present[\r\n]+TIFF: single page")
+  else()
+    add_test(NAME no_tiff COMMAND flippr --list-formats)
+    set_tests_properties(no_tiff PROPERTIES FAIL_REGULAR_EXPRESSION "tif")
+  endif()
 endif()
