@@ -5,10 +5,14 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <webp/decode.h>
 #include <webp/encode.h>
+#ifdef FLIPPR_HAS_TIFF
+#include <tiffio.h>
+#endif
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -116,6 +120,100 @@ bool writeWebP(const std::string &output, const std::uint8_t *pixels,
   file.close();
   return file.good();
 }
+
+#ifdef FLIPPR_HAS_TIFF
+using TiffFile = std::unique_ptr<TIFF, decltype(&TIFFClose)>;
+
+bool readTiff(const std::string &path, std::vector<std::uint8_t> &pixels,
+              int &width, int &height, int &channels) {
+  TiffFile file(TIFFOpen(path.c_str(), "r"), TIFFClose);
+  TIFF *tif = file.get();
+  if (!tif)
+    return false;
+  if (!TIFFLastDirectory(tif)) {
+    std::cerr << "Multi-page TIFF is not supported\n";
+    return false;
+  }
+
+  std::uint16_t bits, format, samples, photo, layout, orientation, extras;
+  const std::uint16_t *types = nullptr;
+  std::uint32_t w, h;
+  TIFFGetFieldDefaulted(tif, TIFFTAG_BITSPERSAMPLE, &bits);
+  TIFFGetFieldDefaulted(tif, TIFFTAG_SAMPLEFORMAT, &format);
+  if (bits != 8 || format != SAMPLEFORMAT_UINT) {
+    std::cerr << "TIFF requires unsigned 8-bit samples\n";
+    return false;
+  }
+  TIFFGetFieldDefaulted(tif, TIFFTAG_SAMPLESPERPIXEL, &samples);
+  TIFFGetFieldDefaulted(tif, TIFFTAG_EXTRASAMPLES, &extras, &types);
+  const bool rgb = samples == 3 && extras == 0;
+  const bool rgba = samples == 4 && extras == 1 && types &&
+                    types[0] == EXTRASAMPLE_UNASSALPHA;
+  if (!TIFFGetField(tif, TIFFTAG_PHOTOMETRIC, &photo) ||
+      photo != PHOTOMETRIC_RGB || (!rgb && !rgba)) {
+    std::cerr << "TIFF requires RGB or RGBA with unassociated alpha\n";
+    return false;
+  }
+  TIFFGetFieldDefaulted(tif, TIFFTAG_PLANARCONFIG, &layout);
+  TIFFGetFieldDefaulted(tif, TIFFTAG_ORIENTATION, &orientation);
+  if (TIFFIsTiled(tif) || layout != PLANARCONFIG_CONTIG ||
+      orientation != ORIENTATION_TOPLEFT) {
+    std::cerr << "TIFF requires top-left, interleaved strips\n";
+    return false;
+  }
+  if (!TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &w) ||
+      !TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &h) || !w || !h ||
+      w > (std::numeric_limits<int>::max)() / samples / h ||
+      TIFFScanlineSize64(tif) != w * samples) {
+    std::cerr << "Invalid or oversized TIFF dimensions\n";
+    return false;
+  }
+
+  const size_t stride = w * samples;
+  // Grow as rows decode so a truncated file can't reserve the entire image.
+  for (std::uint32_t y = 0; y < h; ++y) {
+    pixels.resize((y + 1) * stride);
+    if (TIFFReadScanline(tif, pixels.data() + y * stride, y) != 1) {
+      pixels.clear();
+      return false;
+    }
+  }
+  width = static_cast<int>(w);
+  height = static_cast<int>(h);
+  channels = samples;
+  return true;
+}
+
+bool writeTiff(const std::string &path, const std::uint8_t *pixels,
+               int width, int height, int channels) {
+  if (channels != 3 && channels != 4) {
+    std::cerr << "TIFF output requires RGB or RGBA pixels\n";
+    return false;
+  }
+  TiffFile file(TIFFOpen(path.c_str(), "w"), TIFFClose);
+  TIFF *tif = file.get();
+  std::uint16_t alpha = EXTRASAMPLE_UNASSALPHA;
+  if (!tif || !TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, width) ||
+      !TIFFSetField(tif, TIFFTAG_IMAGELENGTH, height) ||
+      !TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8) ||
+      !TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_NONE) ||
+      !TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, channels) ||
+      !TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB) ||
+      !TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG) ||
+      !TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, TIFFDefaultStripSize(tif, 0)) ||
+      (channels == 4 && !TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, 1, &alpha)))
+    return false;
+
+  // libtiff may modify the scanline passed to the writer.
+  std::vector<std::uint8_t> row(static_cast<size_t>(width) * channels);
+  for (int y = 0; y < height; ++y) {
+    std::copy_n(pixels + y * row.size(), row.size(), row.data());
+    if (TIFFWriteScanline(tif, row.data(), y) != 1)
+      return false;
+  }
+  return TIFFWriteDirectory(tif) != 0;
+}
+#endif
 }
 
 Image::Image() : width_(0), height_(0), channels_(0), hdr_(false) {}
@@ -127,6 +225,11 @@ bool Image::load(const std::string &input) {
   hdr_data_.clear();
   width_ = height_ = channels_ = 0;
   hdr_ = false;
+#ifdef FLIPPR_HAS_TIFF
+  const auto ext = extension(input);
+  if (ext == "tif" || ext == "tiff")
+    return readTiff(input, ldr_, width_, height_, channels_);
+#endif
   std::ifstream file(input, std::ios::binary);
   std::uint8_t header[12];
   const bool webp =
@@ -196,6 +299,10 @@ bool Image::convert(const std::string &output, int quality,
   }
   const auto &data = hdr_ ? mapped : ldr_;
 
+#ifdef FLIPPR_HAS_TIFF
+  if (ext == "tif" || ext == "tiff")
+    return writeTiff(output, data.data(), width_, height_, channels_);
+#endif
   if (ext == "webp")
     return writeWebP(output, data.data(), width_, height_, channels_, quality);
   if (ext == "png")

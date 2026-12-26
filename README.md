@@ -12,9 +12,15 @@ cmake --build build
 The executable is created at `build/flippr` (or `build/Debug/flippr.exe` on
 Windows).
 
+CMake downloads libtiff 4.7.2 by default. To use an unpacked copy, add
+`-DFETCHCONTENT_SOURCE_DIR_LIBTIFF=/path/to/tiff-4.7.2` to the configure
+command. If the download fails, you can build without TIFF by adding
+`-DFLIPPR_ENABLE_TIFF=OFF`. This also removes both TIFF extensions from
+`--list-formats`.
+
 ## Current status
 
-The current conversion core supports PNG, JPEG, BMP, TGA, HDR, and WebP output.
+The current conversion core supports PNG, JPEG, BMP, TGA, HDR, WebP, and TIFF output.
 Input support also includes formats provided by `stb_image`. Metadata and
 animation are not preserved yet.
 
@@ -26,6 +32,8 @@ See [format support](docs/formats.md) for the complete matrix.
 flippr input.png output.jpg
 flippr convert logo.png logo.webp --quality 80
 flippr logo.webp preview.png
+flippr logo.png logo.tif
+flippr plan logo.tif preview.png
 flippr inspect input.png
 flippr plan input.png output.jpg
 flippr history output.jpg
@@ -38,10 +46,14 @@ Flippr reads static lossy and lossless WebP images. WebP output preserves
 transparency and uses lossy compression even at quality 100. The default
 quality is 90 and the accepted range is 1–100.
 
+Flippr reads and writes single-page, 8-bit RGB and RGBA TIFF images
+(`.tif` and `.tiff`). It rejects multi-page and higher bit-depth TIFFs
+instead of silently dropping pages or reducing precision.
+
 ### HDR to 8-bit
 
 Use the same options with `plan` to preview the settings and with `convert`
-or its shorthand to write a PNG, JPEG, BMP, TGA, or WebP:
+or its shorthand to write a PNG, JPEG, BMP, TGA, WebP, or TIFF:
 
 ```sh
 flippr plan sunset.hdr sunset.png --exposure -1 --tone-map reinhard

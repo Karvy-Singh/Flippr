@@ -23,6 +23,9 @@ constexpr Format formats[] = {
     {"pic", true, false},  {"png", true, true},
     {"ppm", true, false},  {"psd", true, false},
     {"tga", true, true},   {"webp", true, true},
+#ifdef FLIPPR_HAS_TIFF
+    {"tif", true, true},   {"tiff", true, true},
+#endif
 };
 
 bool supports(const std::string &name, bool output) {
@@ -96,6 +99,11 @@ int plan(const Image &image, const std::string &input,
          const std::string &output, const std::string &exposure, ToneMap mode) {
   const std::string output_format = extension(output);
   const bool jpeg = output_format == "jpg" || output_format == "jpeg";
+  const bool tiff = output_format == "tif" || output_format == "tiff";
+  if (tiff && image.channels() < 3) {
+    std::cerr << "TIFF output requires RGB or RGBA pixels\n";
+    return 1;
+  }
 
   std::cout << "Conversion analysis\n"
             << input << " -> " << output << "\n"
@@ -108,6 +116,8 @@ int plan(const Image &image, const std::string &input,
                     ? "will be lost"
                     : "preserved or not present")
             << "\n";
+  if (tiff)
+    std::cout << "TIFF: single page, 8 bits per channel, uncompressed\n";
   if (image.isHdr() && output_format != "hdr") {
     const bool clamp = mode == ToneMap::Clamp;
     std::cout << "HDR: "

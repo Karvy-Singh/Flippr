@@ -10,6 +10,7 @@
 | TGA | Yes | Basic TGA output |
 | HDR | Yes | 32-bit floating-point conversion |
 | WebP | Yes | Lossy RGB with lossless alpha, quality 1–100 (default 90) |
+| TIFF/TIF | With libtiff | Single page, uncompressed 8-bit RGB or RGBA with straight alpha |
 
 ## Input
 
@@ -22,4 +23,15 @@ libwebp. Animated WebP files are rejected.
 GIF animation, PSD extra channels, image metadata, and color profiles are not
 preserved.
 
-TIFF is not currently supported.
+### TIFF
+
+Both `.tif` and `.tiff` require libtiff. Input must be a single page of
+unsigned 8-bit RGB or RGBA pixels, stored in interleaved strips with the
+origin at the top left. RGBA files must mark the alpha channel as
+unassociated (straight). Input compression support depends on the codecs
+built into libtiff.
+
+Flippr rejects multi-page TIFFs, other bit depths, grayscale, premultiplied
+alpha, tiled images and separate colour planes. Split or convert these
+files before loading them. See the [build options](../README.md#build)
+to disable TIFF support.

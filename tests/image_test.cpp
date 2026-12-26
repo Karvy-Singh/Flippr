@@ -13,10 +13,59 @@
 #include <vector>
 #include <webp/decode.h>
 #include <webp/encode.h>
+#ifdef FLIPPR_HAS_TIFF
+#include <tiffio.h>
+
+static void test_tiff(const std::filesystem::path &directory) {
+  const auto png = (directory / "pixels.png").string();
+  const auto tif = (directory / "pixels.tif").string();
+  const auto tiff = (directory / "pixels.tiff").string();
+  const unsigned char pixels[] = {10, 20, 30, 0, 40, 50, 60, 127,
+                                  70, 80, 90, 255, 100, 110, 120, 1};
+  Image image;
+  for (int channels : {3, 4}) {
+    assert(stbi_write_png(png.c_str(), 2, 2, channels, pixels, 2 * channels));
+    assert(image.load(png) && image.convert(tif));
+    assert(image.load(tif) && image.convert(tiff));
+    assert(image.load(tiff) && image.channels() == channels);
+    assert(image.convert(png));
+    int w, h, c;
+    auto *data = stbi_load(png.c_str(), &w, &h, &c, 0);
+    assert(data && w == 2 && h == 2 && c == channels);
+    assert(std::equal(pixels, pixels + 4 * channels, data));
+    stbi_image_free(data);
+  }
+
+  auto write_page = [](TIFF *file, int bits) {
+    unsigned char row[6] = {};
+    assert(TIFFSetField(file, TIFFTAG_IMAGEWIDTH, 1));
+    assert(TIFFSetField(file, TIFFTAG_IMAGELENGTH, 1));
+    assert(TIFFSetField(file, TIFFTAG_SAMPLESPERPIXEL, 3));
+    assert(TIFFSetField(file, TIFFTAG_BITSPERSAMPLE, bits));
+    assert(TIFFSetField(file, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB));
+    assert(TIFFWriteScanline(file, row, 0) == 1);
+    assert(TIFFWriteDirectory(file));
+  };
+  TIFF *file = TIFFOpen(tif.c_str(), "w");
+  assert(file);
+  write_page(file, 16);
+  TIFFClose(file);
+  assert(!image.load(tif));
+  file = TIFFOpen(tif.c_str(), "w");
+  assert(file);
+  write_page(file, 8);
+  write_page(file, 8);
+  TIFFClose(file);
+  assert(!image.load(tif));
+}
+#endif
 
 int main(int argc, char *argv[]) {
   const auto directory = std::filesystem::temp_directory_path() / "flippr-test";
   std::filesystem::create_directories(directory);
+#ifdef FLIPPR_HAS_TIFF
+  test_tiff(directory);
+#endif
   const auto input = directory / "input.ppm";
   const auto png = directory / "output.png";
   const auto hdr = directory / "output.hdr";
