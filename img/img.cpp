@@ -3,10 +3,13 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <random>
+#include <sstream>
 #include <string>
 #include <webp/decode.h>
 #include <webp/encode.h>
@@ -27,6 +30,26 @@ std::string extension(const std::string &path) {
   std::transform(result.begin(), result.end(), result.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return result;
+}
+
+// Deletes an unfinished output. After a rename there is nothing left to delete.
+struct TempFile {
+  std::filesystem::path path;
+  ~TempFile() {
+    std::error_code error;
+    std::filesystem::remove(path, error);
+  }
+};
+
+// stb's file functions ignore write errors, but a stream remembers them.
+void writeBytes(void *stream, void *data, int size) {
+  static_cast<std::ofstream *>(stream)->write(static_cast<const char *>(data),
+                                              size);
+}
+
+bool finish(std::ofstream &file) {
+  file.close();
+  return file.good();
 }
 
 using WebPBuffer = std::unique_ptr<std::uint8_t, decltype(&WebPFree)>;
@@ -90,7 +113,7 @@ bool decodeWebP(const std::vector<std::uint8_t> &bytes,
   return true;
 }
 
-bool writeWebP(const std::string &output, const std::uint8_t *pixels,
+bool writeWebP(const std::filesystem::path &path, const std::uint8_t *pixels,
                int width, int height, int channels, int quality) {
   if (quality < 1 || quality > 100 || width > WEBP_MAX_DIMENSION ||
       height > WEBP_MAX_DIMENSION)
@@ -115,10 +138,9 @@ bool writeWebP(const std::string &output, const std::uint8_t *pixels,
   WebPBuffer buffer(encoded, WebPFree);
   if (!size)
     return false;
-  std::ofstream file(output, std::ios::binary);
+  std::ofstream file(path, std::ios::binary);
   file.write(reinterpret_cast<const char *>(buffer.get()), size);
-  file.close();
-  return file.good();
+  return finish(file);
 }
 
 #ifdef FLIPPR_HAS_TIFF
@@ -271,7 +293,34 @@ bool Image::load(const std::string &input) {
 
 bool Image::convert(const std::string &output, int quality,
                     HdrOptions hdr) const {
-  const std::string ext = extension(output);
+  std::error_code error;
+  // Update the file a symbolic link points to, rather than replacing the link.
+  std::filesystem::path target = output;
+  for (int links = 0; std::filesystem::is_symlink(target, error); ++links) {
+    target = target.parent_path() / std::filesystem::read_symlink(target, error);
+    if (error || links == 40)
+      return false;
+  }
+
+  // A rename can replace a read-only file, so check that it may be changed.
+  const auto status = std::filesystem::status(target, error);
+  const bool replacing = std::filesystem::exists(status);
+  if (replacing && !std::ofstream(target, std::ios::app))
+    return false;
+
+  std::ostringstream name;
+  name << ".flippr-" << std::hex << std::random_device{}() << ".tmp";
+  const TempFile temp{target.parent_path() / name.str()};
+  if (!write(temp.path, extension(output), quality, hdr))
+    return false;
+  if (replacing)
+    std::filesystem::permissions(temp.path, status.permissions(), error);
+  std::filesystem::rename(temp.path, target, error);
+  return !error;
+}
+
+bool Image::write(const std::filesystem::path &path, const std::string &ext,
+                  int quality, HdrOptions hdr) const {
   if (ext == "hdr") {
     std::vector<float> data;
     if (hdr_) {
@@ -281,8 +330,10 @@ bool Image::convert(const std::string &output, int quality,
       std::transform(ldr_.begin(), ldr_.end(), data.begin(),
                      [](std::uint8_t value) { return value / 255.0f; });
     }
-    return stbi_write_hdr(output.c_str(), width_, height_, channels_,
-                          data.data()) != 0;
+    std::ofstream file(path, std::ios::binary);
+    return stbi_write_hdr_to_func(writeBytes, &file, width_, height_, channels_,
+                                  data.data()) &&
+           finish(file);
   }
 
   std::vector<std::uint8_t> mapped;
@@ -301,23 +352,26 @@ bool Image::convert(const std::string &output, int quality,
 
 #ifdef FLIPPR_HAS_TIFF
   if (ext == "tif" || ext == "tiff")
-    return writeTiff(output, data.data(), width_, height_, channels_);
+    return writeTiff(path.string(), data.data(), width_, height_, channels_);
 #endif
   if (ext == "webp")
-    return writeWebP(output, data.data(), width_, height_, channels_, quality);
+    return writeWebP(path, data.data(), width_, height_, channels_, quality);
+
+  std::ofstream file(path, std::ios::binary);
+  int encoded = 0;
   if (ext == "png")
-    return stbi_write_png(output.c_str(), width_, height_, channels_, data.data(),
-                          width_ * channels_) != 0;
-  if (ext == "jpg" || ext == "jpeg")
-    return stbi_write_jpg(output.c_str(), width_, height_, channels_, data.data(),
-                          quality) != 0;
-  if (ext == "bmp")
-    return stbi_write_bmp(output.c_str(), width_, height_, channels_,
-                          data.data()) != 0;
-  if (ext == "tga")
-    return stbi_write_tga(output.c_str(), width_, height_, channels_,
-                          data.data()) != 0;
-  return false;
+    encoded = stbi_write_png_to_func(writeBytes, &file, width_, height_,
+                                     channels_, data.data(), width_ * channels_);
+  else if (ext == "jpg" || ext == "jpeg")
+    encoded = stbi_write_jpg_to_func(writeBytes, &file, width_, height_,
+                                     channels_, data.data(), quality);
+  else if (ext == "bmp")
+    encoded = stbi_write_bmp_to_func(writeBytes, &file, width_, height_,
+                                     channels_, data.data());
+  else if (ext == "tga")
+    encoded = stbi_write_tga_to_func(writeBytes, &file, width_, height_,
+                                     channels_, data.data());
+  return encoded && finish(file);
 }
 
 bool Image::resize(int width, int height) {

@@ -55,6 +55,18 @@ if(BUILD_TESTING)
   set_tests_properties(webp_plan PROPERTIES FIXTURES_REQUIRED plan_inputs
     PASS_REGULAR_EXPRESSION "Encoding: lossy[\r\n]+Transparency: preserved or not present")
 
+  add_test(NAME force_setup COMMAND ${CMAKE_COMMAND} -E copy plan-input.hdr
+           force.png)
+  set_tests_properties(force_setup PROPERTIES FIXTURES_REQUIRED plan_inputs
+    FIXTURES_SETUP force_output)
+  add_test(NAME force_replace COMMAND flippr convert plan-input.webp force.png
+           --force)
+  set_tests_properties(force_replace PROPERTIES
+    FIXTURES_REQUIRED "plan_inputs;force_output" FIXTURES_SETUP force_result)
+  add_test(NAME force_result COMMAND flippr inspect force.png)
+  set_tests_properties(force_result PROPERTIES FIXTURES_REQUIRED force_result
+    PASS_REGULAR_EXPRESSION "Dimensions: 3x1[\r\n]+Channels: 4")
+
   if(FLIPPR_ENABLE_TIFF)
     target_link_libraries(flippr_tests PRIVATE TIFF::tiff)
     add_test(NAME tiff_plan COMMAND flippr plan plan-input.webp preview.tiff)
