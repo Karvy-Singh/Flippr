@@ -42,6 +42,11 @@ flippr undo output.jpg
 
 Run `flippr` without arguments for usage information.
 
+Flippr writes each image to a temporary file next to the output and moves it
+into place once it is complete, so a failed conversion leaves an existing
+output unchanged. If Flippr is stopped midway, a `.flippr-*.tmp` file may be
+left behind and can be deleted.
+
 Flippr reads static lossy and lossless WebP images. WebP output preserves
 transparency and uses lossy compression even at quality 100. The default
 quality is 90 and the accepted range is 1–100.

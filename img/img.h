@@ -2,6 +2,7 @@
 #define IMAGE_H
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,9 @@ public:
   Image &operator=(Image &&other) noexcept;
 
 private:
+  bool write(const std::filesystem::path &path, const std::string &ext,
+             int quality, HdrOptions hdr) const;
+
   std::vector<std::uint8_t> ldr_;
   std::vector<float> hdr_data_;
   int width_;

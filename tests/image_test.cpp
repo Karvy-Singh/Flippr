@@ -10,7 +10,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <string>
 #include <vector>
+#ifndef _WIN32
+#include <csignal>
+#include <sys/resource.h>
+#endif
 #include <webp/decode.h>
 #include <webp/encode.h>
 #ifdef FLIPPR_HAS_TIFF
@@ -60,12 +65,92 @@ static void test_tiff(const std::filesystem::path &directory) {
 }
 #endif
 
+static void test_atomic_output(const std::filesystem::path &parent) {
+  namespace fs = std::filesystem;
+  const auto directory = parent / "atomic";
+  fs::remove_all(directory);
+  fs::create_directories(directory);
+  const auto photo = directory / "photo.jpg";
+  auto contents = [](const fs::path &path) {
+    std::ifstream file(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(file), {});
+  };
+  // Also catches temporary files that were left behind.
+  auto file_count = [&] {
+    return std::distance(fs::directory_iterator(directory), {});
+  };
+
+  Image image;
+  {
+    std::ofstream file(parent / "source.ppm", std::ios::binary);
+    file << "P6\n64 64\n255\n";
+    for (int i = 0; i < 64 * 64 * 3; ++i)
+      file.put(static_cast<char>(i * 31 % 251));
+  }
+  assert(image.load((parent / "source.ppm").string()));
+  assert(image.convert(photo.string()));
+  const auto original = contents(photo);
+  assert(!original.empty() && file_count() == 1);
+
+  // The encoder rejects an image without pixels after opening its output.
+  assert(!Image().convert(photo.string()));
+  assert(contents(photo) == original && file_count() == 1);
+  assert(!Image().convert((directory / "new.jpg").string()));
+  assert(file_count() == 1);
+
+  assert(image.convert(photo.string(), 10));
+  assert(!contents(photo).empty() && contents(photo) != original);
+  assert(file_count() == 1);
+
+  // Read-only files stay protected (unless the test runs as root).
+  fs::permissions(photo, fs::perms::owner_read);
+  if (!std::ofstream(photo, std::ios::app)) {
+    const auto locked = contents(photo);
+    assert(!image.convert(photo.string()));
+    assert(contents(photo) == locked && file_count() == 1);
+  }
+  fs::permissions(photo, fs::perms::owner_read | fs::perms::owner_write);
+
+#ifndef _WIN32
+  assert(image.convert(photo.string()));
+  assert(fs::status(photo).permissions() ==
+         (fs::perms::owner_read | fs::perms::owner_write));
+
+  fs::create_symlink("photo.jpg", directory / "link.jpg");
+  assert(image.convert((directory / "link.jpg").string(), 20));
+  assert(fs::is_symlink(directory / "link.jpg"));
+  assert(contents(photo) != original && file_count() == 2);
+  fs::remove(directory / "link.jpg");
+
+  // A file size limit makes writes fail the way a full disk does.
+  std::vector<std::string> formats = {"png", "jpg", "bmp", "tga", "hdr", "webp"};
+#ifdef FLIPPR_HAS_TIFF
+  formats.push_back("tif");
+#endif
+  std::signal(SIGXFSZ, SIG_IGN);
+  rlimit limit;
+  assert(getrlimit(RLIMIT_FSIZE, &limit) == 0);
+  for (const auto &format : formats) {
+    const auto output = directory / ("photo." + format);
+    std::ofstream(output) << "previous";
+    const auto files = file_count();
+    const rlimit small = {100, limit.rlim_max};
+    assert(setrlimit(RLIMIT_FSIZE, &small) == 0);
+    const bool converted = image.convert(output.string());
+    assert(setrlimit(RLIMIT_FSIZE, &limit) == 0);
+    assert(!converted);
+    assert(contents(output) == "previous" && file_count() == files);
+  }
+#endif
+}
+
 int main(int argc, char *argv[]) {
   const auto directory = std::filesystem::temp_directory_path() / "flippr-test";
   std::filesystem::create_directories(directory);
 #ifdef FLIPPR_HAS_TIFF
   test_tiff(directory);
 #endif
+  test_atomic_output(directory);
   const auto input = directory / "input.ppm";
   const auto png = directory / "output.png";
   const auto hdr = directory / "output.hdr";
