@@ -78,6 +78,24 @@ bool parse_exposure(const std::string &text, double &value) {
          std::abs(value) <= 128;
 }
 
+bool lossy(const std::string &format) {
+  return format == "jpg" || format == "jpeg" || format == "webp";
+}
+
+// The settings that had an effect on the output, for its history.
+nlohmann::ordered_json settings(const Image &image, const std::string &format,
+                                int quality, HdrOptions hdr = {}) {
+  auto result = nlohmann::ordered_json::object();
+  if (lossy(format))
+    result["quality"] = quality;
+  if (image.isHdr() && format != "hdr") {
+    result["exposure"] = hdr.exposure;
+    result["tone_map"] =
+        hdr.tone_map == ToneMap::Clamp ? "clamp" : "reinhard";
+  }
+  return result;
+}
+
 int inspect(const std::string &path) {
   Image image;
   if (!image.load(path))
@@ -109,7 +127,7 @@ int plan(const Image &image, const std::string &input,
             << input << " -> " << output << "\n"
             << "Resolution: preserved\n"
             << "Encoding: "
-            << (jpeg || output_format == "webp" ? "lossy" : "lossless")
+            << (lossy(output_format) ? "lossy" : "lossless")
             << "\n"
             << "Transparency: "
             << (jpeg && (image.channels() == 2 || image.channels() == 4)
@@ -180,7 +198,9 @@ int resize_image(int argc, char *argv[]) {
     return 1;
   }
   std::cout << "Resized " << input << " -> " << output << '\n';
-  History::record(output, "resize", input + " -> " + output);
+  nlohmann::ordered_json parameters = {{"width", width}, {"height", height}};
+  parameters.update(settings(image, extension(output), quality));
+  History::record("resize", input, output, parameters);
   return 0;
 }
 }
@@ -191,7 +211,7 @@ int main(int argc, char *argv[]) {
     return 0;
   }
   if (argc == 2 && std::string(argv[1]) == "--version") {
-    std::cout << "Flippr 0.1.0\n";
+    std::cout << "Flippr " << FLIPPR_VERSION << '\n';
     return 0;
   }
   if (argc == 2 && std::string(argv[1]) == "--list-formats") {
@@ -298,7 +318,8 @@ int main(int argc, char *argv[]) {
     return 1;
   }
 
-  History::record(output, "convert", input + " -> " + output);
+  History::record("convert", input, output,
+                  settings(image, out_ext, quality, hdr));
   std::cout << "Converted " << input << " -> " << output << '\n';
   return 0;
 }

@@ -14,8 +14,12 @@ FetchContent_Declare(libwebp
   URL https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz
   URL_HASH SHA256=e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564)
 FetchContent_MakeAvailable(libwebp)
+FetchContent_Declare(json
+  URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+  URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa)
+FetchContent_MakeAvailable(json)
 
-add_library(flippr_image STATIC img/img.cpp)
+add_library(flippr_image STATIC img/img.cpp atomic_write.cpp)
 target_include_directories(flippr_image PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(flippr_image PRIVATE webp)
 
@@ -35,8 +39,15 @@ if(FLIPPR_ENABLE_TIFF)
   target_compile_definitions(flippr_image PUBLIC FLIPPR_HAS_TIFF)
 endif()
 
-add_executable(flippr main.cpp history.cpp)
-target_link_libraries(flippr PRIVATE flippr_image)
+add_library(flippr_history STATIC history.cpp)
+target_include_directories(flippr_history PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(flippr_history PUBLIC nlohmann_json::nlohmann_json
+  PRIVATE flippr_image)
+target_compile_definitions(flippr_history PUBLIC
+  FLIPPR_VERSION="${PROJECT_VERSION}")
+
+add_executable(flippr main.cpp)
+target_link_libraries(flippr PRIVATE flippr_image flippr_history)
 
 include(CTest)
 
@@ -66,6 +77,31 @@ if(BUILD_TESTING)
   add_test(NAME force_result COMMAND flippr inspect force.png)
   set_tests_properties(force_result PROPERTIES FIXTURES_REQUIRED force_result
     PASS_REGULAR_EXPRESSION "Dimensions: 3x1[\r\n]+Channels: 4")
+
+  add_executable(flippr_history_tests tests/history_test.cpp)
+  target_link_libraries(flippr_history_tests PRIVATE flippr_history)
+  add_test(NAME history_journal COMMAND flippr_history_tests)
+
+  add_test(NAME history_convert COMMAND flippr convert plan-input.hdr
+           history.webp --quality 40 --exposure -1 --force)
+  set_tests_properties(history_convert PROPERTIES FIXTURES_REQUIRED plan_inputs
+    FIXTURES_SETUP history_first)
+  add_test(NAME history_resize COMMAND flippr resize plan-input.webp
+           history.webp --width 6 --force)
+  set_tests_properties(history_resize PROPERTIES
+    FIXTURES_REQUIRED "plan_inputs;history_first" FIXTURES_SETUP history_result)
+  add_test(NAME history_output COMMAND flippr history history.webp)
+  set_tests_properties(history_output PROPERTIES FIXTURES_REQUIRED history_result
+    PASS_REGULAR_EXPRESSION "^Latest: resize[^:]*Time: [^P]*Settings: width 6, height 2, quality 90[^P]*Previous: convert[^P]*Settings: quality 40, exposure -1.0, tone_map clamp")
+
+  # A history that can't be written must not fail the conversion.
+  add_test(NAME history_block COMMAND ${CMAKE_COMMAND} -E make_directory
+           blocked.webp.flippr-history)
+  set_tests_properties(history_block PROPERTIES FIXTURES_SETUP history_blocked)
+  add_test(NAME history_failure COMMAND flippr convert plan-input.webp
+           blocked.webp --force)
+  set_tests_properties(history_failure PROPERTIES
+    FIXTURES_REQUIRED "plan_inputs;history_blocked")
 
   if(FLIPPR_ENABLE_TIFF)
     target_link_libraries(flippr_tests PRIVATE TIFF::tiff)
