@@ -55,6 +55,56 @@ Flippr reads and writes single-page, 8-bit RGB and RGBA TIFF images
 (`.tif` and `.tiff`). It rejects multi-page and higher bit-depth TIFFs
 instead of silently dropping pages or reducing precision.
 
+### History
+
+Flippr records every successful conversion and resize next to the output, in
+`<output>.flippr-history`. `flippr history output.jpg` lists the latest
+operation first:
+
+```text
+Latest: resize
+  Time:     2026-12-29 18:05:40 UTC
+  Input:    logo.png
+  Output:   output.jpg
+  Settings: width 100, height 75, quality 90
+  Version:  0.1.0
+
+Previous: convert
+  ...
+```
+
+The file is JSON, with the oldest entry first:
+
+```json
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "operation": "resize",
+      "time": "2026-12-29T18:05:40Z",
+      "input": "logo.png",
+      "output": "output.jpg",
+      "parameters": { "width": 100, "height": 75, "quality": 90 },
+      "flippr_version": "0.1.0"
+    }
+  ]
+}
+```
+
+`parameters` lists only the settings that affect the output, so a PNG has no
+`quality`.
+
+Text history from earlier versions is kept. The next operation on the same
+output moves each line into `entries` as `operation`, `local_time` and
+`details`. Earlier versions can't use the new file.
+
+If the history can't be saved, Flippr prints a warning and keeps the converted
+image. It doesn't overwrite a history file it can't read; delete the file to
+start a new history.
+
+Commands that run at the same time take turns updating the history, so each one
+is recorded.
+
 ### HDR to 8-bit
 
 Use the same options with `plan` to preview the settings and with `convert`

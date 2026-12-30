@@ -1,4 +1,5 @@
 #include "img.h"
+#include "atomic_write.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -8,8 +9,6 @@
 #include <iostream>
 #include <limits>
 #include <memory>
-#include <random>
-#include <sstream>
 #include <string>
 #include <webp/decode.h>
 #include <webp/encode.h>
@@ -31,15 +30,6 @@ std::string extension(const std::string &path) {
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return result;
 }
-
-// Deletes an unfinished output. After a rename there is nothing left to delete.
-struct TempFile {
-  std::filesystem::path path;
-  ~TempFile() {
-    std::error_code error;
-    std::filesystem::remove(path, error);
-  }
-};
 
 // stb's file functions ignore write errors, but a stream remembers them.
 void writeBytes(void *stream, void *data, int size) {
@@ -293,30 +283,9 @@ bool Image::load(const std::string &input) {
 
 bool Image::convert(const std::string &output, int quality,
                     HdrOptions hdr) const {
-  std::error_code error;
-  // Update the file a symbolic link points to, rather than replacing the link.
-  std::filesystem::path target = output;
-  for (int links = 0; std::filesystem::is_symlink(target, error); ++links) {
-    target = target.parent_path() / std::filesystem::read_symlink(target, error);
-    if (error || links == 40)
-      return false;
-  }
-
-  // A rename can replace a read-only file, so check that it may be changed.
-  const auto status = std::filesystem::status(target, error);
-  const bool replacing = std::filesystem::exists(status);
-  if (replacing && !std::ofstream(target, std::ios::app))
-    return false;
-
-  std::ostringstream name;
-  name << ".flippr-" << std::hex << std::random_device{}() << ".tmp";
-  const TempFile temp{target.parent_path() / name.str()};
-  if (!write(temp.path, extension(output), quality, hdr))
-    return false;
-  if (replacing)
-    std::filesystem::permissions(temp.path, status.permissions(), error);
-  std::filesystem::rename(temp.path, target, error);
-  return !error;
+  return write_atomically(output, [&](const std::filesystem::path &path) {
+    return write(path, extension(output), quality, hdr);
+  });
 }
 
 bool Image::write(const std::filesystem::path &path, const std::string &ext,
