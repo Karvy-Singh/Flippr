@@ -14,17 +14,27 @@ struct TempFile {
 };
 }
 
+std::filesystem::path output_target(std::filesystem::path path) {
+  std::error_code error;
+  for (int links = 0; std::filesystem::is_symlink(path, error); ++links) {
+    if (links == 40)
+      return {};
+    path = path.parent_path() / std::filesystem::read_symlink(path, error);
+    if (error)
+      return {};
+  }
+  if (error && error != std::errc::no_such_file_or_directory)
+    return {};
+  return path;
+}
+
 bool write_atomically(
     const std::filesystem::path &output,
     const std::function<bool(const std::filesystem::path &)> &write) {
+  const auto target = output_target(output);
+  if (target.empty())
+    return false;
   std::error_code error;
-  // Update the file a symbolic link points to, rather than replacing the link.
-  std::filesystem::path target = output;
-  for (int links = 0; std::filesystem::is_symlink(target, error); ++links) {
-    target = target.parent_path() / std::filesystem::read_symlink(target, error);
-    if (error || links == 40)
-      return false;
-  }
 
   // A rename can replace a read-only file, so check that it may be changed.
   const auto status = std::filesystem::status(target, error);

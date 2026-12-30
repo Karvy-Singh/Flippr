@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -32,9 +33,9 @@ static std::string printed(const std::string &file) {
 }
 
 int main() {
-  const auto directory = fs::temp_directory_path() / "flippr-history-test";
-  fs::remove_all(directory);
-  fs::create_directories(directory);
+  const auto directory = fs::temp_directory_path() /
+      ("flippr-history-" + std::to_string(std::random_device{}()));
+  assert(fs::create_directory(directory));
   auto path = [&](const char *name) { return (directory / name).string(); };
   auto file_count = [&] {
     return std::distance(fs::directory_iterator(directory), {});
@@ -119,6 +120,31 @@ int main() {
   const auto files = file_count();
   assert(!History::record("convert", "a.png", path("blocked.png"), {}));
   assert(file_count() == files);
+
+  // A second writer changed the input after this in-place resize loaded it.
+  const auto image_path = path("in-place.png");
+  std::ofstream(image_path, std::ios::binary) << "P6\n1 1\n255\nabc";
+  Image image;
+  History::Step resize{"resize", image_path, image_path};
+  assert(resize.load(image));
+  assert(image.resize(2, 2));
+  std::ofstream(image_path, std::ios::binary) << "P6\n1 1\n255\nxyz";
+  const auto changed = contents(image_path);
+  const auto count = file_count();
+  assert(!resize.save(image, {{"width", 2}, {"height", 2}}, true, 90));
+  assert(contents(image_path) == changed && file_count() == count);
+
+  // A pending undo must be resolved even if the lock was removed manually.
+  assert(resize.load(image));
+  assert(image.resize(2, 2));
+  assert(resize.save(image, {{"width", 2}, {"height", 2}}, true, 90));
+  const auto resized = contents(image_path);
+  const auto log = image_path + ".flippr-history";
+  auto pending = ordered_json::parse(contents(log));
+  pending["pending_undo"] = {{"undo_of", 1}};
+  std::ofstream(log) << pending.dump();
+  assert(!History::undo(image_path) && !History::undo(image_path, true));
+  assert(contents(image_path) == resized && contents(log) == pending.dump());
 
   // Operations that finish at the same moment are all kept.
   const auto shared = path("shared.png");

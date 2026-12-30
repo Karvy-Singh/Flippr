@@ -63,8 +63,8 @@ void usage() {
                "       flippr <input> <output> [HDR options]\n"
                "       flippr inspect <input>\n"
                "       flippr plan <input> <output> [HDR options]\n"
-               "       flippr history <input>\n"
-               "       flippr undo <input>\n"
+               "       flippr history <output>\n"
+               "       flippr undo <output> [--force]\n"
                "       flippr --list-formats\n"
                "HDR to 8-bit: --exposure <EV> --tone-map clamp|reinhard "
                "(defaults: 0, clamp)\n";
@@ -181,26 +181,22 @@ int resize_image(int argc, char *argv[]) {
     return 2;
   }
   Image image;
-  if (!image.load(input))
+  History::Step step{"resize", input, output};
+  if (!step.load(image))
     return 1;
   if (width <= 0)
     width = image.width() * height / image.height();
   if (height <= 0)
     height = image.height() * width / image.width();
-  if (force && !History::backup(output)) {
-    std::cerr << "Could not back up existing output\n";
+  if (!image.resize(width, height)) {
+    std::cerr << "Failed to resize image: " << input << '\n';
     return 1;
   }
-  if (!image.resize(width, height) ||
-      (std::filesystem::exists(output) && !force) ||
-      !image.convert(output, quality)) {
-    std::cerr << "Failed to resize/write image: " << output << '\n';
-    return 1;
-  }
-  std::cout << "Resized " << input << " -> " << output << '\n';
   nlohmann::ordered_json parameters = {{"width", width}, {"height", height}};
   parameters.update(settings(image, extension(output), quality));
-  History::record("resize", input, output, parameters);
+  if (!step.save(image, parameters, force, quality))
+    return 1;
+  std::cout << "Resized " << input << " -> " << output << '\n';
   return 0;
 }
 }
@@ -225,8 +221,14 @@ int main(int argc, char *argv[]) {
     return inspect(argv[2]);
   if (argc == 3 && std::string(argv[1]) == "history")
     return History::print(argv[2]) ? 0 : 1;
-  if (argc == 3 && std::string(argv[1]) == "undo")
-    return History::undo(argv[2]) ? 0 : 1;
+  if (argc > 1 && std::string(argv[1]) == "undo") {
+    if ((argc != 3 && argc != 4) || std::string(argv[2]).rfind("--", 0) == 0 ||
+        (argc == 4 && std::string(argv[3]) != "--force")) {
+      usage();
+      return 2;
+    }
+    return History::undo(argv[2], argc == 4) ? 0 : 1;
+  }
   if (argc > 1 && std::string(argv[1]) == "resize")
     return resize_image(argc, argv);
 
@@ -295,12 +297,15 @@ int main(int argc, char *argv[]) {
     std::cerr << "Input and output must be different files\n";
     return 2;
   }
-  if (!planning && std::filesystem::exists(output) && !force) {
+  std::error_code error;
+  if (!planning && !force && std::filesystem::exists(output, error)) {
     std::cerr << "Output already exists; use --force to overwrite\n";
     return 2;
   }
   Image image;
-  if (!image.load(input))
+  History::Step step{"convert", input, output};
+  const bool loaded = planning ? image.load(input) : step.load(image);
+  if (!loaded)
     return 1;
   if (hdr_requested && (!image.isHdr() || out_ext == "hdr")) {
     std::cerr << "HDR options require HDR input and 8-bit output\n";
@@ -308,18 +313,10 @@ int main(int argc, char *argv[]) {
   }
   if (planning)
     return plan(image, input, output, exposure, hdr.tone_map);
-  if (force && !History::backup(output)) {
-    std::cerr << "Could not back up existing output\n";
+  const auto parameters = settings(image, out_ext, quality, hdr);
+  if (!step.save(image, parameters, force, quality, hdr))
     return 1;
-  }
 
-  if (!image.convert(output, quality, hdr)) {
-    std::cerr << "Failed to write image: " << output << '\n';
-    return 1;
-  }
-
-  History::record("convert", input, output,
-                  settings(image, out_ext, quality, hdr));
   std::cout << "Converted " << input << " -> " << output << '\n';
   return 0;
 }

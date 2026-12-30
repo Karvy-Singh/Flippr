@@ -73,7 +73,8 @@ Previous: convert
   ...
 ```
 
-The file is JSON, with the oldest entry first:
+The file is JSON, with the oldest entry first. This example omits the undo
+fields described below:
 
 ```json
 {
@@ -98,12 +99,48 @@ Text history from earlier versions is kept. The next operation on the same
 output moves each line into `entries` as `operation`, `local_time` and
 `details`. Earlier versions can't use the new file.
 
-If the history can't be saved, Flippr prints a warning and keeps the converted
-image. It doesn't overwrite a history file it can't read; delete the file to
-start a new history.
+If the history can't be saved, Flippr warns and keeps the converted image.
+An unreadable journal is left alone. A `<output>.flippr-gap` directory marks
+an unrecorded write. The next recorded change starts a new undo chain.
 
-Commands that run at the same time take turns updating the history, so each one
-is recorded.
+### Undo
+
+Run `flippr undo <output> [--force]` once per step. Each output has its own
+history. For example, starting with no `preview.jpg`:
+
+```sh
+flippr convert photo.png preview.jpg
+flippr resize preview.jpg preview.jpg --width 800 --force
+flippr undo preview.jpg    # restore the full-size JPEG
+flippr undo preview.jpg    # remove the JPEG created by the first command
+```
+
+- Flippr removes a file only when the journal says Flippr created it and
+  its SHA-256 still matches. A missing backup never means "delete".
+- Each overwrite keeps the previous bytes in `<output>.flippr-backup-<id>`.
+  Flippr removes that backup only after a successful undo and journal update.
+  There is no fixed limit. A gap or an edit between steps can leave older
+  backups on disk even when Flippr can no longer undo those steps.
+- If you edited the output, `--force` lets a verified backup replace your
+  edits. It cannot delete an edited file, use a missing or changed backup,
+  or skip a gap in history. Older entries without hashes remain viewable.
+- For writes through a symbolic link, use the real destination
+  for undo. Moving the output and journal to a new path disables old steps.
+
+New entries include the resolved output path (`target`), `input_hash`,
+`output_hash` and `created_output`. Overwrites also have a `backup_id` and
+`previous_output_hash`. Undo records the one-based entry number in `undo_of`
+and the hashes before and after undo. Deletion leaves a null output hash.
+
+Commands in the same folder take turns reading and updating history.
+Flippr also uses a `<output>.flippr-lock` directory while saving or undoing.
+If another command is already writing that output, retry once it finishes.
+
+An interrupted command can leave this lock behind. If no command is running,
+preserve the image, journal and backups before recovery. A `pending_undo` in
+the journal records both possible states. Compare the file with those hashes
+before deciding which version to keep. If unsure, move the journal and lock
+aside together and start a fresh history. Never reuse an uncertain history.
 
 ### HDR to 8-bit
 

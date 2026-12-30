@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -19,8 +20,9 @@ public:
   ~Image();
 
   bool load(const std::string &path);
+  using OutputCheck = std::function<bool(const std::filesystem::path &)>;
   bool convert(const std::string &output, int quality = 90,
-               HdrOptions hdr = {}) const;
+               HdrOptions hdr = {}, const OutputCheck &check = {}) const;
   bool resize(int width, int height);
 
   int width() const { return width_; }

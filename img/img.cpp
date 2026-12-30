@@ -282,9 +282,9 @@ bool Image::load(const std::string &input) {
 }
 
 bool Image::convert(const std::string &output, int quality,
-                    HdrOptions hdr) const {
+                    HdrOptions hdr, const OutputCheck &check) const {
   return write_atomically(output, [&](const std::filesystem::path &path) {
-    return write(path, extension(output), quality, hdr);
+    return write(path, extension(output), quality, hdr) && (!check || check(path));
   });
 }
 
