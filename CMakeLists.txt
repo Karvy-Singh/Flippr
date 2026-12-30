@@ -39,7 +39,7 @@ if(FLIPPR_ENABLE_TIFF)
   target_compile_definitions(flippr_image PUBLIC FLIPPR_HAS_TIFF)
 endif()
 
-add_library(flippr_history STATIC history.cpp)
+add_library(flippr_history STATIC history.cpp folder_lock.cpp)
 target_include_directories(flippr_history PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(flippr_history PUBLIC nlohmann_json::nlohmann_json
   PRIVATE flippr_image)
@@ -79,7 +79,9 @@ if(BUILD_TESTING)
     PASS_REGULAR_EXPRESSION "Dimensions: 3x1[\r\n]+Channels: 4")
 
   add_executable(flippr_history_tests tests/history_test.cpp)
-  target_link_libraries(flippr_history_tests PRIVATE flippr_history)
+  find_package(Threads REQUIRED)
+  target_link_libraries(flippr_history_tests PRIVATE flippr_history
+    Threads::Threads)
   add_test(NAME history_journal COMMAND flippr_history_tests)
 
   add_test(NAME history_convert COMMAND flippr convert plan-input.hdr

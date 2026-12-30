@@ -102,6 +102,9 @@ If the history can't be saved, Flippr prints a warning and keeps the converted
 image. It doesn't overwrite a history file it can't read; delete the file to
 start a new history.
 
+Commands that run at the same time take turns updating the history, so each one
+is recorded.
+
 ### HDR to 8-bit
 
 Use the same options with `plan` to preview the settings and with `convert`

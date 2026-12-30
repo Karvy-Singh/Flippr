@@ -1,5 +1,6 @@
 #include "history.h"
 #include "atomic_write.h"
+#include "folder_lock.h"
 #include <algorithm>
 #include <ctime>
 #include <filesystem>
@@ -101,6 +102,9 @@ bool record(const std::string &operation, const std::string &input,
             const std::string &output, const ordered_json &parameters) {
   try {
     const std::string path = history_file(output);
+    // Two commands could otherwise read the same history, and the last one to
+    // write it would drop the entry of the other.
+    const FolderLock lock(path);
     auto journal = read_journal(path);
     journal["entries"].push_back({{"operation", operation},
                                   {"time", utc_time()},
@@ -129,7 +133,10 @@ bool record(const std::string &operation, const std::string &input,
 bool print(const std::string &file) {
   std::ostringstream text;
   try {
-    const auto journal = read_journal(history_file(file));
+    const std::string path = history_file(file);
+    // Windows can't replace a history that is being read.
+    const FolderLock lock(path);
+    const auto journal = read_journal(path);
     const auto &entries = journal.at("entries");
     if (entries.empty()) {
       std::cerr << "No history found for " << file << '\n';

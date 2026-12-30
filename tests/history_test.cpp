@@ -1,13 +1,18 @@
 // keep history checks active in release builds
 #undef NDEBUG
+#include "folder_lock.h"
 #include "history.h"
 #include <cassert>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace fs = std::filesystem;
 using nlohmann::ordered_json;
@@ -114,6 +119,37 @@ int main() {
   const auto files = file_count();
   assert(!History::record("convert", "a.png", path("blocked.png"), {}));
   assert(file_count() == files);
+
+  // Operations that finish at the same moment are all kept.
+  const auto shared = path("shared.png");
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 8; ++i)
+    threads.emplace_back([&] {
+      for (int j = 0; j < 10; ++j)
+        assert(History::record("convert", "a.png", shared, {}));
+    });
+  for (auto &thread : threads)
+    thread.join();
+  saved = ordered_json::parse(contents(shared + ".flippr-history"));
+  assert(saved["entries"].size() == 80);
+
+  // A command gives up if the lock is never released, and can try again later.
+  auto locked = [&] {
+    bool timed_out = false;
+    std::thread([&] {
+      try {
+        FolderLock lock(shared, std::chrono::milliseconds(50));
+      } catch (const std::runtime_error &) {
+        timed_out = true;
+      }
+    }).join();
+    return timed_out;
+  };
+  {
+    const FolderLock lock(shared);
+    assert(locked());
+  }
+  assert(!locked());
 
   fs::remove_all(directory);
 }
