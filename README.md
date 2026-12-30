@@ -34,6 +34,7 @@ flippr convert logo.png logo.webp --quality 80
 flippr logo.webp preview.png
 flippr logo.png logo.tif
 flippr plan logo.tif preview.png
+flippr resize photo.png photo-small.png --width 800 --filter bilinear
 flippr inspect input.png
 flippr plan input.png output.jpg
 flippr history output.jpg
@@ -55,6 +56,18 @@ Flippr reads and writes single-page, 8-bit RGB and RGBA TIFF images
 (`.tif` and `.tiff`). It rejects multi-page and higher bit-depth TIFFs
 instead of silently dropping pages or reducing precision.
 
+### Resize
+
+Give `--width`, `--height` or both. With only one, the other follows the
+image's proportions. `--filter` chooses how the new pixels are made:
+
+- `nearest` (default) copies the closest source pixel. It keeps hard edges,
+  which suits pixel art.
+- `bilinear` blends the four closest source pixels, which gives photos
+  smoother edges. Transparent pixels don't tint the visible ones next to them.
+
+Both work on 8-bit and HDR images.
+
 ### History
 
 Flippr records every successful conversion and resize next to the output, in
@@ -66,7 +79,7 @@ Latest: resize
   Time:     2026-12-29 18:05:40 UTC
   Input:    logo.png
   Output:   output.jpg
-  Settings: width 100, height 75, quality 90
+  Settings: width 100, height 75, quality 90, filter nearest
   Version:  0.1.0
 
 Previous: convert
@@ -85,7 +98,12 @@ fields described below:
       "time": "2026-12-29T18:05:40Z",
       "input": "logo.png",
       "output": "output.jpg",
-      "parameters": { "width": 100, "height": 75, "quality": 90 },
+      "parameters": {
+        "width": 100,
+        "height": 75,
+        "quality": 90,
+        "filter": "nearest"
+      },
       "flippr_version": "0.1.0"
     }
   ]

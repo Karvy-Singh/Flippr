@@ -61,6 +61,10 @@ void usage() {
   std::cout << "Usage: flippr convert <input> <output> [--quality 1-100] "
                "[--force] [HDR options]\n"
                "       flippr <input> <output> [HDR options]\n"
+               "       flippr resize <input> <output> [--width <px>] "
+               "[--height <px>]\n"
+               "                     [--filter nearest|bilinear] "
+               "[--quality 1-100] [--force]\n"
                "       flippr inspect <input>\n"
                "       flippr plan <input> <output> [HDR options]\n"
                "       flippr history <output>\n"
@@ -162,6 +166,7 @@ int resize_image(int argc, char *argv[]) {
   int height = 0;
   int quality = 90;
   bool force = false;
+  std::string filter = "nearest";
   for (int i = 4; i < argc; ++i) {
     const std::string option = argv[i];
     if ((option == "--width" || option == "--height") && i + 1 < argc) {
@@ -169,6 +174,12 @@ int resize_image(int argc, char *argv[]) {
       value = std::stoi(argv[++i]);
     } else if (option == "--quality" && i + 1 < argc) {
       quality = std::stoi(argv[++i]);
+    } else if (option == "--filter" && i + 1 < argc) {
+      filter = argv[++i];
+      if (filter != "nearest" && filter != "bilinear") {
+        std::cerr << "Filter must be nearest or bilinear\n";
+        return 2;
+      }
     } else if (option == "--force") {
       force = true;
     } else {
@@ -188,12 +199,15 @@ int resize_image(int argc, char *argv[]) {
     width = image.width() * height / image.height();
   if (height <= 0)
     height = image.height() * width / image.width();
-  if (!image.resize(width, height)) {
+  if (!image.resize(width, height,
+                    filter == "bilinear" ? ResizeFilter::Bilinear
+                                         : ResizeFilter::Nearest)) {
     std::cerr << "Failed to resize image: " << input << '\n';
     return 1;
   }
   nlohmann::ordered_json parameters = {{"width", width}, {"height", height}};
   parameters.update(settings(image, extension(output), quality));
+  parameters["filter"] = filter;
   if (!step.save(image, parameters, force, quality))
     return 1;
   std::cout << "Resized " << input << " -> " << output << '\n';

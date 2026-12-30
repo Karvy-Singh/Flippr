@@ -9,6 +9,8 @@
 
 enum class ToneMap { Clamp, Reinhard };
 
+enum class ResizeFilter { Nearest, Bilinear };
+
 struct HdrOptions {
   double exposure = 0;
   ToneMap tone_map = ToneMap::Clamp;
@@ -23,7 +25,8 @@ public:
   using OutputCheck = std::function<bool(const std::filesystem::path &)>;
   bool convert(const std::string &output, int quality = 90,
                HdrOptions hdr = {}, const OutputCheck &check = {}) const;
-  bool resize(int width, int height);
+  bool resize(int width, int height,
+              ResizeFilter filter = ResizeFilter::Nearest);
 
   int width() const { return width_; }
   int height() const { return height_; }
