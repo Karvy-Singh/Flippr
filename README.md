@@ -132,8 +132,10 @@ New entries include the resolved output path (`target`), `input_hash`,
 `previous_output_hash`. Undo records the one-based entry number in `undo_of`
 and the hashes before and after undo. Deletion leaves a null output hash.
 
-Flippr uses a `<output>.flippr-lock` directory while saving or undoing.
+Commands in the same folder take turns reading and updating history.
+Flippr also uses a `<output>.flippr-lock` directory while saving or undoing.
 If another command is already writing that output, retry once it finishes.
+
 An interrupted command can leave this lock behind. If no command is running,
 preserve the image, journal and backups before recovery. A `pending_undo` in
 the journal records both possible states. Compare the file with those hashes

@@ -1,5 +1,6 @@
 #include "history.h"
 #include "atomic_write.h"
+#include "folder_lock.h"
 #include <algorithm>
 #include <cstdint>
 #include <ctime>
@@ -44,9 +45,18 @@ struct OutputLock {
   fs::path path;
   bool release = true;
   explicit OutputLock(const std::string &file) : path(file + ".flippr-lock") {
-    if (!fs::create_directory(path))
-      throw std::runtime_error("output busy or interrupted operation: " +
-                               path.string());
+    std::error_code error;
+    if (fs::create_directory(path, error))
+      return;
+    // On Windows the owner can release the lock between mkdir and the
+    // library's check that the existing path is a directory.
+    const bool released = error == std::errc::no_such_file_or_directory &&
+                          (!path.has_parent_path() ||
+                           fs::is_directory(path.parent_path()));
+    if (error && !released)
+      throw fs::filesystem_error("cannot lock output", path, error);
+    throw std::runtime_error("output busy or interrupted operation: " +
+                             path.string());
   }
   ~OutputLock() {
     std::error_code error;
@@ -204,6 +214,9 @@ bool record(const std::string &operation, const std::string &input,
             const ordered_json &step) {
   try {
     const std::string path = history_file(output);
+    // Two commands could otherwise read the same history, and the last one to
+    // write it would drop the entry of the other.
+    const FolderLock lock(path);
     auto journal = read_journal(path);
     journal["entries"].push_back({{"operation", operation},
                                   {"time", utc_time()},
@@ -313,7 +326,10 @@ bool print(const std::string &file) {
     const auto target = output_target(file);
     if (target.empty())
       throw std::runtime_error("cannot resolve destination");
-    const auto journal = read_journal(history_file(target.string()));
+    const std::string path = history_file(target.string());
+    // Windows can't replace a history that is being read.
+    const FolderLock lock(path);
+    const auto journal = read_journal(path);
     const auto &entries = journal.at("entries");
     if (entries.empty()) {
       std::cerr << "No history found for " << file << '\n';
@@ -366,6 +382,8 @@ bool undo(const std::string &file, bool force) {
         fs::exists(file + ".flippr-gap"))
       throw std::runtime_error("missing file, symbolic link or incomplete history");
     const auto path = history_file(file);
+    // Keep readers from seeing a pending undo while the restore is in progress.
+    const FolderLock folder_lock(path);
     auto journal = read_journal(path);
     const auto &entries = journal.at("entries");
     const auto target = fs::canonical(file).u8string();
