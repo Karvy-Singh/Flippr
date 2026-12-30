@@ -18,6 +18,10 @@ FetchContent_Declare(json
   URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
   URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa)
 FetchContent_MakeAvailable(json)
+FetchContent_Declare(picosha2
+  URL https://codeload.github.com/okdshin/PicoSHA2/tar.gz/161cb3fc4170fa7a3eca9e582cebd27cc4d1fe29
+  URL_HASH SHA256=6cf473a00c98298d3ddee0aed853e3c799791f49dbc01c996ea46cb248e85802)
+FetchContent_MakeAvailable(picosha2)
 
 add_library(flippr_image STATIC img/img.cpp atomic_write.cpp)
 target_include_directories(flippr_image PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -42,7 +46,7 @@ endif()
 add_library(flippr_history STATIC history.cpp)
 target_include_directories(flippr_history PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(flippr_history PUBLIC nlohmann_json::nlohmann_json
-  PRIVATE flippr_image)
+  PRIVATE flippr_image picosha2)
 target_compile_definitions(flippr_history PUBLIC
   FLIPPR_VERSION="${PROJECT_VERSION}")
 
@@ -81,6 +85,9 @@ if(BUILD_TESTING)
   add_executable(flippr_history_tests tests/history_test.cpp)
   target_link_libraries(flippr_history_tests PRIVATE flippr_history)
   add_test(NAME history_journal COMMAND flippr_history_tests)
+  add_test(NAME undo_cli COMMAND ${CMAKE_COMMAND}
+    -DFLIPPR=$<TARGET_FILE:flippr> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/undo_test.cmake)
+  set_tests_properties(undo_cli PROPERTIES FIXTURES_REQUIRED plan_inputs)
 
   add_test(NAME history_convert COMMAND flippr convert plan-input.hdr
            history.webp --quality 40 --exposure -1 --force)
