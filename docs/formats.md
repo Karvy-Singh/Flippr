@@ -5,11 +5,11 @@
 | Format | Support | Notes |
 |---|---|---|
 | PNG | Yes | Alpha is preserved |
-| JPEG/JPG | Yes | Lossy; alpha is discarded |
+| JPEG/JPG | Yes | Lossy; alpha is discarded; up to 65535 pixels per side |
 | BMP | Yes | Alpha is preserved for colour images and discarded for grayscale |
-| TGA | Yes | Alpha is preserved |
-| HDR | Yes | 32-bit floating-point conversion; alpha is discarded |
-| WebP | Yes | Lossy RGB with lossless alpha, quality 1–100 (default 90) |
+| TGA | Yes | Alpha is preserved; up to 65535 pixels per side |
+| HDR | Yes | 32-bit floating-point conversion; alpha is discarded; 8-bit values are rounded by up to 2 of 255 |
+| WebP | Yes | Lossy RGB with lossless alpha, quality 1–100 (default 90); up to 16383 pixels per side |
 | TIFF/TIF | With libtiff | Single page, uncompressed 8-bit RGB or RGBA with straight alpha |
 
 ## Input
@@ -21,7 +21,9 @@ Static WebP images (lossy or lossless) are decoded as RGB or RGBA by
 libwebp. Animated WebP files are rejected.
 
 GIF animation, PSD extra channels, image metadata, and color profiles are not
-preserved.
+preserved. 16-bit PNG, PSD and PNM files are read as 8-bit, and CMYK JPEGs are
+converted to RGB without their profile. [`flippr plan`](../README.md#plan) shows
+what an image would lose.
 
 ### TIFF
 

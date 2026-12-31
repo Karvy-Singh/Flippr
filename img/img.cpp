@@ -1,7 +1,7 @@
 #include "img.h"
 #include "atomic_write.h"
+#include "formats.h"
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -22,16 +22,6 @@
 #include "stb_image_write.h"
 
 namespace {
-std::string extension(const std::string &path) {
-  const auto dot = path.find_last_of('.');
-  if (dot == std::string::npos)
-    return {};
-  std::string result = path.substr(dot + 1);
-  std::transform(result.begin(), result.end(), result.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  return result;
-}
-
 // stb's file functions ignore write errors, but a stream remembers them.
 void writeBytes(void *stream, void *data, int size) {
   static_cast<std::ofstream *>(stream)->write(static_cast<const char *>(data),
@@ -175,8 +165,7 @@ bool decodeWebP(const std::vector<std::uint8_t> &bytes,
 
 bool writeWebP(const std::filesystem::path &path, const std::uint8_t *pixels,
                int width, int height, int channels, int quality) {
-  if (quality < 1 || quality > 100 || width > WEBP_MAX_DIMENSION ||
-      height > WEBP_MAX_DIMENSION)
+  if (quality < 1 || quality > 100)
     return false;
 
   std::vector<std::uint8_t> rgb;
@@ -268,10 +257,6 @@ bool readTiff(const std::string &path, std::vector<std::uint8_t> &pixels,
 
 bool writeTiff(const std::string &path, const std::uint8_t *pixels,
                int width, int height, int channels) {
-  if (channels != 3 && channels != 4) {
-    std::cerr << "TIFF output requires RGB or RGBA pixels\n";
-    return false;
-  }
   TiffFile file(TIFFOpen(path.c_str(), "w"), TIFFClose);
   TIFF *tif = file.get();
   std::uint16_t alpha = EXTRASAMPLE_UNASSALPHA;
@@ -296,6 +281,18 @@ bool writeTiff(const std::string &path, const std::uint8_t *pixels,
   return TIFFWriteDirectory(tif) != 0;
 }
 #endif
+}
+
+Size scale(Size from, int width, int height) {
+  auto side = [](std::int64_t given, int wanted, int own) {
+    return static_cast<int>(std::min<std::int64_t>(
+        given * wanted / own, (std::numeric_limits<int>::max)()));
+  };
+  if (width <= 0)
+    width = side(height, from.width, from.height);
+  if (height <= 0)
+    height = side(width, from.height, from.width);
+  return {width, height};
 }
 
 Image::Image() : width_(0), height_(0), channels_(0), hdr_(false) {}
@@ -356,10 +353,35 @@ bool Image::isTransparent() const {
          hasTransparency(ldr_.data(), ldr_.size() / channels_, channels_);
 }
 
+std::string Image::outputProblem(const std::string &format) const {
+  if (std::max(width_, height_) > max_side(format))
+    return '.' + format + " output is limited to " +
+           std::to_string(max_side(format)) + " pixels per side, and this image has " +
+           std::to_string(width_) + 'x' + std::to_string(height_);
+  if ((format == "tif" || format == "tiff") && (channels_ == 1 || channels_ == 2))
+    return "TIFF output requires RGB or RGBA pixels";
+  return {};
+}
+
+std::size_t Image::clippedPixels(double exposure) const {
+  const double scale = std::exp2(exposure);
+  std::size_t count = 0;
+  for (std::size_t i = 0; i < hdr_data_.size(); i += channels_)
+    count += std::any_of(hdr_data_.data() + i, hdr_data_.data() + i + channels_,
+                         [scale](float value) { return value * scale > 1; });
+  return count;
+}
+
 bool Image::convert(const std::string &output, int quality,
                     HdrOptions hdr, const OutputCheck &check) const {
+  const auto format = extension(output);
+  const auto problem = outputProblem(format);
+  if (!problem.empty()) {
+    std::cerr << problem << '\n';
+    return false;
+  }
   return write_atomically(output, [&](const std::filesystem::path &path) {
-    return write(path, extension(output), quality, hdr) && (!check || check(path));
+    return write(path, format, quality, hdr) && (!check || check(path));
   });
 }
 
@@ -422,6 +444,8 @@ bool Image::resize(int width, int height, ResizeFilter filter) {
   if (width <= 0 || height <= 0 || width_ <= 0 || height_ <= 0)
     return false;
   const int channels = channels_;
+  if (width > (std::numeric_limits<int>::max)() / channels / height)
+    return false; // too large for the loops below
   if (filter == ResizeFilter::Bilinear) {
     if (hdr_)
       hdr_data_ =

@@ -182,25 +182,58 @@ brightness levels 1, 2 and 4 all become 255 with clamp, or 128, 170 and
 
 ### Plan
 
-`flippr plan` reads the input and prints what the conversion would change,
-without writing a file. If the output can't keep the image's transparency or
-its HDR range, the report ends with a warning and what you could use instead:
+`flippr plan` reads the input and reports what a conversion would change,
+without writing the output. It fails if the output format can't store the
+image, for example if it's too wide for WebP.
 
 ```text
 $ flippr plan logo.png logo.jpg
 Conversion analysis
 logo.png -> logo.jpg
-Resolution: preserved
-Encoding: lossy
+Resolution: preserved (512x512, 1:1)
+Encoding: lossy, quality 90
 Transparency: will be lost
-HDR: unchanged
-Metadata/color profiles: not preserved by the current backend
+Precision: 8 bits per channel
+HDR: not present
+Color: RGB, preserved
+Color profile: none found
+Metadata: 72 DPI will be dropped
+Opens in: browsers and almost every image program
 Warning: .jpg output drops the transparency
 Alternative: .png keeps it (lossless)
 Alternative: .webp keeps it (lossy)
 Alternative: .tif keeps it (lossless, uncompressed)
 ```
 
-Flippr only suggests formats that your build supports and that can store the
-image. An alpha channel in which every pixel is opaque doesn't count as
-transparency.
+Each warning is followed by ways around it, if there are any. Flippr only
+suggests formats that your build supports and that can store the image.
+`Encoding` is only about the output format. Losses before that have their own
+lines, for example when a 16-bit PNG is read as 8-bit.
+
+The report also covers palettes, CMYK, color profiles, HDR pixels that would
+clip, animation frames, PSD layers, the EXIF rotation tag, GPS, IPTC and XMP.
+Profiles and metadata are only checked in PNG, JPEG, GIF, WebP, PSD, BMP and
+TIFF files.
+
+Besides `--quality` and the HDR options, `plan` has these:
+
+- `--width`, `--height` and `--filter` plan a `flippr resize` instead. The
+  report warns if the image would be stretched or enlarged.
+- `--for web`, `--for edit` or `--for archive` adds advice for that purpose.
+- `--trial` encodes the image in a temporary folder, also in other formats and
+  qualities, and compares the results:
+
+```text
+$ flippr plan screenshot.png screenshot.jpg --for web --trial
+...
+For the web: use .png, because .jpg blurs the edges of text and logos
+Trial encodes (average / largest error, of 255):
+  input: 30143 bytes
+  .jpg, quality 90: 46086 bytes, all pixels 0.5 / 20, text and edges 2.0 / 20, gradients 0.5 / 5
+  .jpg, quality 50: 25222 bytes, all pixels 1.9 / 69, text and edges 7.8 / 69, gradients 1.2 / 5
+  .webp, quality 90: 22602 bytes, all pixels 0.3 / 18, text and edges 0.9 / 18, gradients 0.5 / 2
+  .png: 34437 bytes, exact
+```
+
+The errors are listed for 8x8 blocks with sharp edges and with soft gradients
+too, because that's where artifacts show first.

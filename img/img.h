@@ -16,6 +16,14 @@ struct HdrOptions {
   ToneMap tone_map = ToneMap::Clamp;
 };
 
+struct Size {
+  int width;
+  int height;
+};
+
+// The size to resize to. A side that is 0 follows the proportions of from.
+Size scale(Size from, int width, int height);
+
 class Image {
 public:
   Image();
@@ -33,6 +41,12 @@ public:
   int channels() const { return channels_; }
   bool isHdr() const { return hdr_; }
   bool isTransparent() const; // false if the alpha channel is fully opaque
+  const std::vector<std::uint8_t> &pixels() const { return ldr_; } // not HDR
+
+  // Why the image can't be saved in this format, or empty if it can.
+  std::string outputProblem(const std::string &format) const;
+  // How many HDR pixels are brighter than 8-bit white at this exposure.
+  std::size_t clippedPixels(double exposure) const;
 
   Image(const Image &) = delete;
   Image &operator=(const Image &) = delete;
