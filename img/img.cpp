@@ -10,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <webp/decode.h>
 #include <webp/encode.h>
 #ifdef FLIPPR_HAS_TIFF
@@ -40,6 +41,74 @@ void writeBytes(void *stream, void *data, int size) {
 bool finish(std::ofstream &file) {
   file.close();
   return file.good();
+}
+
+// The two source pixels an output pixel falls between, along one axis.
+struct Neighbours {
+  int first;
+  int second;
+  double weight; // of the second pixel
+};
+
+std::vector<Neighbours> neighbours(int source, int target) {
+  std::vector<Neighbours> result(target);
+  for (int i = 0; i < target; ++i) {
+    // Pixel centres are aligned, and positions past the edge use the edge.
+    const double position =
+        std::clamp((i + 0.5) * source / target - 0.5, 0.0, source - 1.0);
+    const int first = static_cast<int>(position);
+    result[i] = {first, std::min(first + 1, source - 1), position - first};
+  }
+  return result;
+}
+
+template <typename T>
+std::vector<T> bilinear(const std::vector<T> &source, int source_width,
+                        int source_height, int width, int height,
+                        int channels) {
+  const auto columns = neighbours(source_width, width);
+  const auto rows = neighbours(source_height, height);
+  const bool has_alpha = channels == 2 || channels == 4;
+  const int colours = has_alpha ? channels - 1 : channels;
+  std::vector<T> result(static_cast<std::size_t>(width) * height * channels);
+  T *out = result.data();
+  for (const auto &row : rows) {
+    for (const auto &column : columns) {
+      auto pixel = [&](int x, int y) {
+        return &source[(static_cast<std::size_t>(y) * source_width + x) *
+                       channels];
+      };
+      const T *pixels[] = {
+          pixel(column.first, row.first), pixel(column.second, row.first),
+          pixel(column.first, row.second), pixel(column.second, row.second)};
+      double weights[] = {(1 - column.weight) * (1 - row.weight),
+                          column.weight * (1 - row.weight),
+                          (1 - column.weight) * row.weight,
+                          column.weight * row.weight};
+      auto blend = [&](int channel) {
+        double value = 0;
+        for (int i = 0; i < 4; ++i)
+          value += weights[i] * pixels[i][channel];
+        return value;
+      };
+      auto store = [&](int channel, double value) {
+        out[channel] =
+            static_cast<T>(std::is_integral<T>::value ? value + 0.5 : value);
+      };
+      if (has_alpha) {
+        const double alpha = blend(colours);
+        store(colours, alpha);
+        // Transparent pixels must not tint the visible ones next to them.
+        if (alpha > 0)
+          for (int i = 0; i < 4; ++i)
+            weights[i] *= pixels[i][colours] / alpha;
+      }
+      for (int channel = 0; channel < colours; ++channel)
+        store(channel, blend(channel));
+      out += channels;
+    }
+  }
+  return result;
 }
 
 using WebPBuffer = std::unique_ptr<std::uint8_t, decltype(&WebPFree)>;
@@ -343,11 +412,17 @@ bool Image::write(const std::filesystem::path &path, const std::string &ext,
   return encoded && finish(file);
 }
 
-bool Image::resize(int width, int height) {
+bool Image::resize(int width, int height, ResizeFilter filter) {
   if (width <= 0 || height <= 0 || width_ <= 0 || height_ <= 0)
     return false;
   const int channels = channels_;
-  if (hdr_) {
+  if (filter == ResizeFilter::Bilinear) {
+    if (hdr_)
+      hdr_data_ =
+          bilinear(hdr_data_, width_, height_, width, height, channels);
+    else
+      ldr_ = bilinear(ldr_, width_, height_, width, height, channels);
+  } else if (hdr_) {
     std::vector<float> result(width * height * channels);
     for (int y = 0; y < height; ++y) {
       const int source_y = y * height_ / height;

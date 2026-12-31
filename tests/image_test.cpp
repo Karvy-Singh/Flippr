@@ -144,6 +144,78 @@ static void test_atomic_output(const std::filesystem::path &parent) {
 #endif
 }
 
+static void test_resize(const std::filesystem::path &directory) {
+  const auto png = (directory / "resize.png").string();
+  const auto hdr = (directory / "resize.hdr").string();
+  using Bytes = std::vector<unsigned char>;
+  auto resized = [&](int width, int height, int channels, const Bytes &pixels,
+                     int new_width, int new_height, ResizeFilter filter) {
+    assert(stbi_write_png(png.c_str(), width, height, channels, pixels.data(),
+                          width * channels));
+    Image image;
+    assert(image.load(png) && image.channels() == channels);
+    assert(image.resize(new_width, new_height, filter));
+    assert(image.width() == new_width && image.height() == new_height);
+    assert(image.convert(png));
+    int w, h, c;
+    auto *data = stbi_load(png.c_str(), &w, &h, &c, 0);
+    assert(data && w == new_width && h == new_height && c == channels);
+    const Bytes result(data, data + w * h * c);
+    stbi_image_free(data);
+    return result;
+  };
+  const auto nearest = ResizeFilter::Nearest;
+  const auto bilinear = ResizeFilter::Bilinear;
+
+  // The edges keep their value and the pixels between them are blended.
+  const Bytes edge = {0, 200};
+  assert(resized(2, 1, 1, edge, 4, 1, nearest) == Bytes({0, 0, 200, 200}));
+  assert(resized(2, 1, 1, edge, 4, 1, bilinear) == Bytes({0, 50, 150, 200}));
+  assert(resized(1, 2, 1, edge, 1, 4, bilinear) == Bytes({0, 50, 150, 200}));
+  assert(resized(2, 1, 3, {0, 40, 255, 200, 80, 0}, 4, 1, bilinear) ==
+         Bytes({0, 40, 255, 50, 50, 191, 150, 70, 64, 200, 80, 0}));
+  assert(resized(2, 2, 1, {0, 100, 200, 40}, 3, 3, bilinear) ==
+         Bytes({0, 50, 100, 100, 85, 70, 200, 120, 40}));
+  assert(resized(2, 2, 1, {0, 100, 200, 40}, 1, 1, bilinear) == Bytes(1, 85));
+  assert(resized(2, 1, 1, {0, 255}, 1, 1, bilinear) == Bytes(1, 128));
+  assert(resized(1, 1, 1, Bytes(1, 77), 3, 2, bilinear) == Bytes(6, 77));
+  assert(resized(3, 2, 1, Bytes(6, 255), 7, 5, bilinear) == Bytes(35, 255));
+
+  // The colour hidden in a transparent pixel doesn't reach visible ones.
+  const Bytes rgba = {255, 0, 0, 255, 0, 255, 0, 0};
+  assert(resized(2, 1, 4, rgba, 1, 1, bilinear) == Bytes({255, 0, 0, 128}));
+  assert(resized(2, 1, 4, rgba, 4, 1, bilinear) ==
+         Bytes({255, 0, 0, 255, 255, 0, 0, 191, 255, 0, 0, 64, 0, 255, 0, 0}));
+  assert(resized(2, 1, 4, rgba, 2, 1, bilinear) == rgba);
+  assert(resized(2, 1, 2, {200, 255, 0, 0}, 1, 1, bilinear) ==
+         Bytes({200, 128}));
+
+  // HDR values aren't rounded or limited to 1.
+  const float bright[] = {0, 0, 0, 4, 8, 0.5f};
+  auto resized_hdr = [&](ResizeFilter filter) {
+    assert(stbi_write_hdr(hdr.c_str(), 2, 1, 3, bright));
+    Image image;
+    assert(image.load(hdr) && image.isHdr());
+    assert(image.resize(4, 1, filter) && image.isHdr() && image.convert(hdr));
+    int w, h, c;
+    float *data = stbi_loadf(hdr.c_str(), &w, &h, &c, 0);
+    assert(data && w == 4 && h == 1 && c == 3);
+    const std::vector<float> result(data, data + 12);
+    stbi_image_free(data);
+    return result;
+  };
+  assert(resized_hdr(nearest) ==
+         std::vector<float>({0, 0, 0, 0, 0, 0, 4, 8, 0.5f, 4, 8, 0.5f}));
+  assert(resized_hdr(bilinear) ==
+         std::vector<float>({0, 0, 0, 1, 2, 0.125f, 3, 6, 0.375f, 4, 8, 0.5f}));
+
+  Image image;
+  assert(!image.resize(2, 2, bilinear));
+  assert(image.load(hdr));
+  assert(!image.resize(0, 2, bilinear) && !image.resize(2, -1, bilinear));
+  assert(image.width() == 4 && image.height() == 1);
+}
+
 int main(int argc, char *argv[]) {
   const auto directory = std::filesystem::temp_directory_path() / "flippr-test";
   std::filesystem::create_directories(directory);
@@ -151,6 +223,7 @@ int main(int argc, char *argv[]) {
   test_tiff(directory);
 #endif
   test_atomic_output(directory);
+  test_resize(directory);
   const auto input = directory / "input.ppm";
   const auto png = directory / "output.png";
   const auto hdr = directory / "output.hdr";
