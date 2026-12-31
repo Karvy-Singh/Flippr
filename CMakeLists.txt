@@ -108,6 +108,21 @@ if(BUILD_TESTING)
   set_tests_properties(history_output PROPERTIES FIXTURES_REQUIRED history_result
     PASS_REGULAR_EXPRESSION "^Latest: resize[^:]*Time: [^P]*Settings: width 6, height 2, quality 90[^P]*Previous: convert[^P]*Settings: quality 40, exposure -1.0, tone_map clamp")
 
+  add_test(NAME resize_bilinear COMMAND flippr resize plan-input.webp
+           filtered.png --width 6 --filter bilinear --force)
+  set_tests_properties(resize_bilinear PROPERTIES
+    FIXTURES_REQUIRED plan_inputs FIXTURES_SETUP filtered)
+  add_test(NAME resize_unknown_filter COMMAND flippr resize plan-input.webp
+           filtered.png --width 9 --filter cubic --force)
+  set_tests_properties(resize_unknown_filter PROPERTIES
+    FIXTURES_REQUIRED "plan_inputs;filtered" FIXTURES_SETUP filter_rejected
+    PASS_REGULAR_EXPRESSION "^Filter must be nearest or bilinear")
+  # The rejected command must not have replaced the first result.
+  add_test(NAME resize_filter_history COMMAND flippr history filtered.png)
+  set_tests_properties(resize_filter_history PROPERTIES
+    FIXTURES_REQUIRED "filtered;filter_rejected"
+    PASS_REGULAR_EXPRESSION "^Latest: resize[^:]*Time: [^P]*Settings: width 6, height 2, filter bilinear")
+
   # A history that can't be written must not fail the conversion.
   add_test(NAME history_block COMMAND ${CMAKE_COMMAND} -E make_directory
            blocked.webp.flippr-history)
