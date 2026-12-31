@@ -29,6 +29,7 @@ public:
   int height() const { return height_; }
   int channels() const { return channels_; }
   bool isHdr() const { return hdr_; }
+  bool isTransparent() const; // false if the alpha channel is fully opaque
 
   Image(const Image &) = delete;
   Image &operator=(const Image &) = delete;

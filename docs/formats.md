@@ -6,9 +6,9 @@
 |---|---|---|
 | PNG | Yes | Alpha is preserved |
 | JPEG/JPG | Yes | Lossy; alpha is discarded |
-| BMP | Yes | Basic bitmap output |
-| TGA | Yes | Basic TGA output |
-| HDR | Yes | 32-bit floating-point conversion |
+| BMP | Yes | Alpha is preserved for colour images and discarded for grayscale |
+| TGA | Yes | Alpha is preserved |
+| HDR | Yes | 32-bit floating-point conversion; alpha is discarded |
 | WebP | Yes | Lossy RGB with lossless alpha, quality 1–100 (default 90) |
 | TIFF/TIF | With libtiff | Single page, uncompressed 8-bit RGB or RGBA with straight alpha |
 

@@ -247,6 +247,23 @@ int main(int argc, char *argv[]) {
   };
   check_alpha(transparent);
 
+  // An alpha channel only counts as transparency if a pixel isn't opaque.
+  auto is_transparent = [&](const std::string &path, int channels,
+                            const std::vector<unsigned char> &two_pixels) {
+    assert(stbi_write_png(path.c_str(), 2, 1, channels, two_pixels.data(),
+                          2 * channels));
+    assert(image.load(path) && image.channels() == channels);
+    return image.isTransparent();
+  };
+  const std::string gray = argc > 3 ? argv[3] : png.string();
+  const std::string opaque = argc > 4 ? argv[4] : png.string();
+  assert(is_transparent(gray, 2, {90, 255, 90, 254}));
+  assert(!is_transparent(opaque, 4, {9, 8, 7, 255, 6, 5, 4, 255}));
+  assert(!is_transparent(png.string(), 2, {90, 255, 0, 255}));
+  assert(!is_transparent(png.string(), 3, {9, 8, 7, 6, 5, 4}));
+  assert(!is_transparent(png.string(), 1, {0, 90}));
+  assert(!hdr_image.isTransparent() && !Image().isTransparent());
+
   // Clear VP8L's optional alpha hint without changing the actual pixels.
   unsigned char *encoded = nullptr;
   const auto size = WebPEncodeLosslessRGBA(rgba, 3, 1, 12, &encoded);

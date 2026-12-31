@@ -82,6 +82,13 @@ bool lossy(const std::string &format) {
   return format == "jpg" || format == "jpeg" || format == "webp";
 }
 
+// BMP and TIFF only keep the alpha channel of colour images.
+bool keeps_alpha(const std::string &format, int channels) {
+  if (format == "bmp" || format == "tif" || format == "tiff")
+    return channels == 4;
+  return format == "png" || format == "tga" || format == "webp";
+}
+
 // The settings that had an effect on the output, for its history.
 nlohmann::ordered_json settings(const Image &image, const std::string &format,
                                 int quality, HdrOptions hdr = {}) {
@@ -116,12 +123,14 @@ int inspect(const std::string &path) {
 int plan(const Image &image, const std::string &input,
          const std::string &output, const std::string &exposure, ToneMap mode) {
   const std::string output_format = extension(output);
-  const bool jpeg = output_format == "jpg" || output_format == "jpeg";
   const bool tiff = output_format == "tif" || output_format == "tiff";
   if (tiff && image.channels() < 3) {
     std::cerr << "TIFF output requires RGB or RGBA pixels\n";
     return 1;
   }
+  const bool loses_alpha =
+      !keeps_alpha(output_format, image.channels()) && image.isTransparent();
+  const bool loses_hdr = image.isHdr() && output_format != "hdr";
 
   std::cout << "Conversion analysis\n"
             << input << " -> " << output << "\n"
@@ -130,13 +139,11 @@ int plan(const Image &image, const std::string &input,
             << (lossy(output_format) ? "lossy" : "lossless")
             << "\n"
             << "Transparency: "
-            << (jpeg && (image.channels() == 2 || image.channels() == 4)
-                    ? "will be lost"
-                    : "preserved or not present")
+            << (loses_alpha ? "will be lost" : "preserved or not present")
             << "\n";
   if (tiff)
     std::cout << "TIFF: single page, 8 bits per channel, uncompressed\n";
-  if (image.isHdr() && output_format != "hdr") {
+  if (loses_hdr) {
     const bool clamp = mode == ToneMap::Clamp;
     std::cout << "HDR: "
               << (clamp ? "may be clipped when converted to 8-bit"
@@ -148,6 +155,28 @@ int plan(const Image &image, const std::string &input,
   }
   std::cout << "Metadata/color profiles: not preserved by the current backend"
             << '\n';
+
+  if (loses_alpha) {
+    std::cout << "Warning: ." << output_format
+              << " output drops the transparency\n"
+              << "Alternative: .png keeps it (lossless)\n";
+    // Never swap a lossless output for a lossy one. WebP also has a size limit.
+    constexpr int webp_max_side = 16383;
+    if (lossy(output_format) &&
+        std::max(image.width(), image.height()) <= webp_max_side)
+      std::cout << "Alternative: .webp keeps it (lossy)\n";
+    if (supports("tif", true) && keeps_alpha("tif", image.channels()))
+      std::cout << "Alternative: .tif keeps it (lossless, uncompressed)\n";
+  }
+  if (loses_hdr) {
+    std::cout << "Warning: ." << output_format
+              << " output reduces the HDR range to 8 bits per channel\n"
+              << "Alternative: .hdr keeps the full range, but fewer programs "
+                 "can open it\n";
+    if (mode == ToneMap::Clamp)
+      std::cout << "Alternative: --tone-map reinhard compresses highlights "
+                   "instead of clipping them\n";
+  }
   return 0;
 }
 

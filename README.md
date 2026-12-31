@@ -161,3 +161,28 @@ flippr sunset.hdr sunset.png --exposure -1 --tone-map reinhard
 Flippr rounds the result to the nearest 8-bit value. For example, at 0 EV,
 brightness levels 1, 2 and 4 all become 255 with clamp, or 128, 170 and
 204 with Reinhard. HDR options are rejected for other conversions.
+
+### Plan
+
+`flippr plan` reads the input and prints what the conversion would change,
+without writing a file. If the output can't keep the image's transparency or
+its HDR range, the report ends with a warning and what you could use instead:
+
+```text
+$ flippr plan logo.png logo.jpg
+Conversion analysis
+logo.png -> logo.jpg
+Resolution: preserved
+Encoding: lossy
+Transparency: will be lost
+HDR: unchanged
+Metadata/color profiles: not preserved by the current backend
+Warning: .jpg output drops the transparency
+Alternative: .png keeps it (lossless)
+Alternative: .webp keeps it (lossy)
+Alternative: .tif keeps it (lossless, uncompressed)
+```
+
+Flippr only suggests formats that your build supports and that can store the
+image. An alpha channel in which every pixel is opaque doesn't count as
+transparency.

@@ -63,9 +63,10 @@ std::vector<std::uint8_t> readWebP(std::ifstream &file,
   return bytes;
 }
 
-bool hasTransparency(const std::uint8_t *rgba, size_t count) {
-  for (size_t i = 0; i < count; ++i)
-    if (rgba[4 * i + 3] != 255)
+// Expects pixels whose last channel is alpha.
+bool hasTransparency(const std::uint8_t *pixels, size_t count, int channels) {
+  for (size_t i = 1; i <= count; ++i)
+    if (pixels[channels * i - 1] != 255)
       return true;
   return false;
 }
@@ -91,7 +92,7 @@ bool decodeWebP(const std::vector<std::uint8_t> &bytes,
   width = features.width;
   height = features.height;
   const size_t count = static_cast<size_t>(width) * height;
-  if (rgba && !features.has_alpha && !hasTransparency(data.get(), count)) {
+  if (rgba && !features.has_alpha && !hasTransparency(data.get(), count, 4)) {
     channels = 3;
     pixels.resize(count * 3);
     for (size_t i = 0; i < count; ++i)
@@ -279,6 +280,11 @@ bool Image::load(const std::string &input) {
     return false;
   }
   return true;
+}
+
+bool Image::isTransparent() const {
+  return (channels_ == 2 || channels_ == 4) &&
+         hasTransparency(ldr_.data(), ldr_.size() / channels_, channels_);
 }
 
 bool Image::convert(const std::string &output, int quality,

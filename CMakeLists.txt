@@ -58,7 +58,8 @@ include(CTest)
 if(BUILD_TESTING)
   add_executable(flippr_tests tests/image_test.cpp)
   target_link_libraries(flippr_tests PRIVATE flippr_image webp)
-  add_test(NAME image_conversion COMMAND flippr_tests plan-input.hdr plan-input.webp)
+  add_test(NAME image_conversion COMMAND flippr_tests plan-input.hdr plan-input.webp
+           plan-gray.png plan-opaque.png)
   set_tests_properties(image_conversion PROPERTIES FIXTURES_SETUP plan_inputs)
 
   add_test(NAME hdr_plan COMMAND flippr plan plan-input.hdr preview.png
@@ -69,6 +70,10 @@ if(BUILD_TESTING)
   add_test(NAME webp_plan COMMAND flippr plan plan-input.webp preview.webp)
   set_tests_properties(webp_plan PROPERTIES FIXTURES_REQUIRED plan_inputs
     PASS_REGULAR_EXPRESSION "Encoding: lossy[\r\n]+Transparency: preserved or not present")
+
+  add_test(NAME plan_alternatives COMMAND ${CMAKE_COMMAND}
+    -DFLIPPR=$<TARGET_FILE:flippr> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/plan_test.cmake)
+  set_tests_properties(plan_alternatives PROPERTIES FIXTURES_REQUIRED plan_inputs)
 
   add_test(NAME force_setup COMMAND ${CMAKE_COMMAND} -E copy plan-input.hdr
            force.png)
