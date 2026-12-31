@@ -455,9 +455,9 @@ bool Image::resize(int width, int height, ResizeFilter filter) {
   } else if (hdr_) {
     std::vector<float> result(width * height * channels);
     for (int y = 0; y < height; ++y) {
-      const int source_y = y * height_ / height;
+      const int source_y = static_cast<int>(std::int64_t{y} * height_ / height);
       for (int x = 0; x < width; ++x) {
-        const int source_x = x * width_ / width;
+        const int source_x = static_cast<int>(std::int64_t{x} * width_ / width);
         for (int c = 0; c < channels; ++c)
           result[(y * width + x) * channels + c] =
               hdr_data_[(source_y * width_ + source_x) * channels + c];
@@ -467,9 +467,9 @@ bool Image::resize(int width, int height, ResizeFilter filter) {
   } else {
     std::vector<std::uint8_t> result(width * height * channels);
     for (int y = 0; y < height; ++y) {
-      const int source_y = y * height_ / height;
+      const int source_y = static_cast<int>(std::int64_t{y} * height_ / height);
       for (int x = 0; x < width; ++x) {
-        const int source_x = x * width_ / width;
+        const int source_x = static_cast<int>(std::int64_t{x} * width_ / width);
         for (int c = 0; c < channels; ++c)
           result[(y * width + x) * channels + c] =
               ldr_[(source_y * width_ + source_x) * channels + c];

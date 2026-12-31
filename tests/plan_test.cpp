@@ -383,6 +383,13 @@ void test_geometry(const Scene &scene) {
 
   Image image;
   assert(image.load(photo) && !image.resize(1 << 24, 1 << 24));
+  Bytes column(60000);
+  for (std::size_t i = 0; i < column.size(); ++i)
+    column[i] = static_cast<unsigned char>(i / 1000);
+  assert(image.load(save_png("column.png", 1, 60000, 1, column)));
+  assert(image.resize(1, 50000));
+  assert(image.pixels().front() == 0 && image.pixels()[25000] == 30 &&
+         image.pixels().back() == 59);
 }
 
 void test_precision() {
