@@ -8,6 +8,7 @@
 #include "plan.h"
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -116,11 +117,40 @@ Bytes exif(bool little) {
          number(1, 2, little) + entry(2, 5, 0) + Bytes(4);
 }
 
-Bytes profile(const std::string &name, const std::vector<double> &primaries) {
-  Bytes tags = number(4, 4), values;
+Bytes fixed(double value) { // with 16 bits after the point
+  return number(static_cast<std::uint32_t>(static_cast<std::int32_t>(value * 65536)), 4);
+}
+
+// Tone curves of profiles: a function of some type, or a table.
+Bytes function(int type, const std::vector<double> &parameters) {
+  Bytes result = bytes("para") + Bytes(4) + number(type, 2) + Bytes(2);
+  for (const double parameter : parameters)
+    result = result + fixed(parameter);
+  return result;
+}
+
+double srgb_light(double value) {
+  return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+}
+
+Bytes srgb_table(int size) {
+  Bytes result = bytes("curv") + Bytes(4) + number(size, 4);
+  for (int i = 0; i < size; ++i)
+    result = result + number(static_cast<std::uint32_t>(
+                                 65535 * srgb_light(1.0 * i / (size - 1)) + 0.5),
+                             2);
+  return result;
+}
+
+const Bytes srgb_curve =
+    function(3, {2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045});
+
+Bytes profile(const std::string &name, const std::vector<double> &primaries,
+              const Bytes &curve = srgb_curve, const std::string &extra = "cprt") {
+  Bytes tags = number(8, 4), values;
   auto tag = [&](const std::string &type, const Bytes &value) {
     tags = tags + bytes(type) +
-           number(static_cast<std::uint32_t>(128 + 52 + values.size()), 4) +
+           number(static_cast<std::uint32_t>(128 + 100 + values.size()), 4) +
            number(static_cast<std::uint32_t>(value.size()), 4);
     values = values + value;
   };
@@ -133,12 +163,17 @@ Bytes profile(const std::string &name, const std::vector<double> &primaries) {
   for (int color = 0; color < 3; ++color) {
     Bytes value = bytes("XYZ ") + Bytes(4);
     for (int i = 3 * color; i < 3 * color + 3; ++i)
-      value = value + number(static_cast<std::uint32_t>(
-                                 static_cast<std::int32_t>(primaries[i] * 65536)),
-                             4);
+      value = value + fixed(primaries[i]);
     tag(std::string(1, "rgb"[color]) + "XYZ", value);
+    tag(std::string(1, "rgb"[color]) + "TRC", curve);
   }
-  return Bytes(128) + tags + values;
+  tag(extra, bytes("text") + Bytes(8));
+  return Bytes(16) + bytes("RGB XYZ ") + Bytes(104) + tags + values;
+}
+
+Bytes gray_profile(const Bytes &curve) {
+  return Bytes(16) + bytes("GRAYXYZ ") + Bytes(104) + number(1, 4) + bytes("kTRC") +
+         number(144, 4) + number(static_cast<std::uint32_t>(curve.size()), 4) + curve;
 }
 
 Bytes iccp(const Bytes &icc) {
@@ -148,9 +183,9 @@ Bytes iccp(const Bytes &icc) {
 const Bytes wide_profile =
     profile("Display P3", {0.51512, 0.2412, -0.00105, 0.29198, 0.69225, 0.04189,
                            0.1571, 0.06657, 0.78407});
-const Bytes srgb_profile =
-    profile("Web", {0.43607, 0.22249, 0.01392, 0.38515, 0.71687, 0.09708, 0.14307,
-                    0.06061, 0.7141});
+const std::vector<double> srgb_primaries = {
+    0.43607, 0.22249, 0.01392, 0.38515, 0.71687, 0.09708, 0.14307, 0.06061, 0.7141};
+const Bytes srgb_profile = profile("Web", srgb_primaries);
 
 // One red and one green pixel, 0.1 and 0.2 seconds long.
 Bytes gif() {
@@ -230,6 +265,12 @@ int largest_difference(const Bytes &a, const Bytes &b, bool alpha) {
   return largest;
 }
 
+// The number that comes after a text, or -1.
+double number_after(const std::string &report, const std::string &text) {
+  const auto start = report.find(text);
+  return start == std::string::npos ? -1 : std::atof(&report[start + text.size()]);
+}
+
 std::vector<float> hdr_values(const std::string &file) {
   int width, height, channels;
   float *data = stbi_loadf(file.c_str(), &width, &height, &channels, 3);
@@ -265,8 +306,9 @@ std::string verify(const std::string &input, const std::string &format,
   check(copy.width() == image.width() && copy.height() == image.height() &&
             report.find(size) != std::string::npos,
         "the size " + size, report);
-  check(has(report, "HDR: preserved\n") == copy.isHdr() || !image.isHdr(),
-        "whether the copy is HDR", report);
+  const bool range =
+      has(report, "HDR: preserved\n") || has(report, "HDR: range preserved\n");
+  check(range == copy.isHdr() || !image.isHdr(), "whether the copy is HDR", report);
   const Bytes before = rgba(image), after = rgba(copy);
   if (has(report, "Encoding: lossless\n"))
     check(before == after, "the same pixels", report);
@@ -274,14 +316,16 @@ std::string verify(const std::string &input, const std::string &format,
     check(image.isTransparent() && !copy.isTransparent(), "transparency", report);
   else
     check(largest_difference(before, after, true) == 0, "the same alpha", report);
-  if (has(report, "HDR: preserved\n"))
+  const bool resized = options.width || options.height;
+  if (has(report, "HDR: preserved\n") && !resized)
     check(hdr_values(input) == hdr_values(output), "the same HDR values", report);
   if (has(report, "Color: grayscale"))
     check(has(report, "Color: grayscale, preserved") == (copy.channels() < 3),
           "how grayscale is stored", report);
   const FileInfo file = read_file_info(output);
-  check(!file.profile && !file.exif && !file.gps && !file.iptc && !file.xmp &&
-            !file.text && !file.dpi && file.orientation == 1 && file.frames == 1,
+  check(!file.profile && file.color_chunks.empty() && !file.exif && !file.gps &&
+            !file.iptc && !file.xmp && !file.text && !file.other && !file.dpi &&
+            file.orientation == 1 && file.frames == 1,
         "no metadata, profile or animation in the copy", report);
 
   for (const auto &other : formats()) {
@@ -296,8 +340,40 @@ std::string verify(const std::string &input, const std::string &format,
       check(largest_difference(before, pixels, true) == 0, "the same alpha", report);
     if (has(report, start + "it (lossless") || has(report, start + "them exactly"))
       check(before == pixels, "the same pixels in ." + other.name, report);
-    if (has(report, start + "the full range"))
+    if (has(report, start + "the full range") && !resized)
       check(hdr_values(input) == hdr_values(kept), "the same HDR values", report);
+  }
+  // The other sizes it suggests have to work too.
+  for (const char *side : {"width", "height"}) {
+    PlanOptions alone;
+    alone.quality = options.quality;
+    const int length = side == std::string("width") ? options.width : options.height;
+    (side == std::string("width") ? alone.width : alone.height) = length;
+    const std::string start = "Alternative: --" + std::string(side) + ' ' +
+                              std::to_string(length) + " alone keeps the proportions (";
+    const auto found = report.find('\n' + start);
+    if (found == std::string::npos)
+      continue;
+    const auto size_start = found + 1 + start.size();
+    const auto suggested =
+        report.substr(size_start, report.find(')', size_start) - size_start);
+    std::ostringstream again;
+    assert(planned.load(input));
+    check(plan(again, planned, input, output, alone) == 0 &&
+              again.str().find(" -> " + suggested + '\n') != std::string::npos,
+          "that --" + std::string(side) + " alone works", report);
+  }
+  // Trial encodes that are called exact have to be, in every respect.
+  for (const auto &other : formats()) {
+    const auto line = report.find("\n  ." + other.name + ": ");
+    if (line == std::string::npos ||
+        report.compare(report.find('\n', line + 1) - 7, 7, ", exact") != 0)
+      continue;
+    const std::string kept = path("exact." + other.name);
+    assert(image.convert(kept, options.quality, options.hdr) && copy.load(kept));
+    check(before == rgba(copy) && copy.isHdr() == image.isHdr() &&
+              read_file_info(input).frames == 1,
+          '.' + other.name + " to be exact", report);
   }
   return report;
 }
@@ -371,6 +447,27 @@ void test_geometry(const Scene &scene) {
                   "Scale: 200%, nothing is cropped",
                   "Alternative: --filter bilinear gives photos smoother edges"});
   refuse(report, "Warning: 320x200 stretches");
+  // Sizes without any pixels are no alternative.
+  options.width = 10;
+  options.height = 5;
+  report = verify(save_png("strip.png", 100, 1, 3, Bytes(300, 90)), "png", options);
+  expect(report, {"Warning: 10x5 stretches the image from 100:1 to 2:1",
+                  "Alternative: --height 5 alone keeps the proportions (500x5)"});
+  refuse(report, "Alternative: --width");
+  // And neither are sizes that the format can't store, like 100000x50 as .jpg.
+  options.width = 100;
+  options.height = 50;
+  const auto strip = save_png("strip.png", 2000, 1, 3, Bytes(6000, 90));
+  refuse(verify(strip, "jpg", options), "Alternative: --height");
+  expect(verify(strip, "png", options),
+         {"Alternative: --height 50 alone keeps the proportions (100000x50)"});
+
+  options.width = 1;
+  expect(verify(strip, "png", options),
+         {"Scale: less than 0.1% of the width and 5000% of the height, nothing is "
+          "cropped"});
+
+  options.height = 0;
   options.width = 33; // 33x20.625 has to be rounded
   options.filter = ResizeFilter::Bilinear;
   report = verify(photo, "png", options);
@@ -421,6 +518,14 @@ void test_precision() {
   assert(image.load(path("photo.png")) && copy.load(path("copy.hdr")));
   const int rounding = largest_difference(rgba(image), rgba(copy), false);
   assert(rounding > 0 && rounding <= 2);
+  // Black and white have exact values in .hdr files.
+  refuse(verify(save_png("two.png", 2, 1, 3, {0, 0, 0, 255, 255, 255}), "hdr"),
+         "Warning");
+  PlanOptions options;
+  options.purpose = "archive";
+  expect(verify(path("photo.png"), "hdr", options),
+         {"For archiving: keep the original too, the copy doesn't have the exact pixel "
+          "values"});
 }
 
 void test_hdr() {
@@ -471,6 +576,12 @@ void test_hdr() {
   report = verify(path("bright.hdr"), "hdr");
   expect(report, {"Precision: 32-bit HDR, preserved", "Encoding: lossless"});
   refuse(report, "Warning");
+  // Blended values don't fit into the 8-bit numbers of .hdr files.
+  options = {};
+  options.width = 7;
+  options.filter = ResizeFilter::Bilinear;
+  expect(verify(path("bright.hdr"), "hdr", options),
+         {"Precision: 32-bit HDR, rounded for .hdr", "HDR: range preserved"});
 }
 
 void test_structure() {
@@ -543,7 +654,36 @@ void test_metadata(const Scene &scene) {
       save("tags.webp", bytes("RIFF") + Bytes(4) + bytes("WEBP") +
                             part("ICCP", srgb_profile) + part("EXIF", exif(true)) +
                             part("XMP ", bytes("<x/>"))));
-  assert(webp.profile && webp.srgb && webp.orientation == 6 && webp.xmp);
+  assert(webp.profile && webp.shift == ColorShift::None && webp.orientation == 6 &&
+         webp.xmp && !webp.other);
+
+  // Data that Flippr doesn't know must not get lost without a word.
+  assert(read_file_info(save("other.webp", bytes("RIFF") + Bytes(4) + bytes("WEBP") +
+                                               part("VP8L", Bytes(4)) +
+                                               part("abcd", Bytes(3))))
+             .other);
+  PlanOptions options;
+  options.purpose = "archive";
+  auto report = verify(save_png("other.png", 1, 1, 3, {1, 2, 3},
+                                chunk("tIME", {7, 234, 12, 31, 23, 59, 59})),
+                       "png", options);
+  expect(report, {"Metadata: other PNG data will be dropped",
+                  "For archiving: keep the original too, the copy doesn't have the "
+                  "metadata"});
+  for (const bool known : {true, false}) {
+    save("other.jpg", insert(jpeg, 2, segment(known ? 0xee : 0xec, bytes("Adobe"))));
+    expect(verify(path("other.jpg"), "png"),
+           {known ? "Metadata: none found" : "Metadata: other JPEG data will be dropped"});
+    const auto loop = Bytes{0x21, 0xff, 11} + bytes(known ? "NETSCAPE2.0" : "SOMETHING12") +
+                      Bytes{3, 1, 0, 0, 0};
+    assert(read_file_info(save("other.gif", insert(gif(), 19, loop))).other == !known);
+    // A TIFF file with one tag: the compression, or a description.
+    const FileInfo tiff = read_file_info(save(
+        "other.tif", bytes("II") + number(42, 2, true) + number(8, 4, true) +
+                         number(1, 2, true) + number(known ? 0x103 : 0x10e, 2, true) +
+                         number(2, 2, true) + number(1, 4, true) + Bytes(8)));
+    assert(tiff.other == !known);
+  }
 }
 
 void test_color(const Scene &scene) {
@@ -567,6 +707,86 @@ void test_color(const Scene &scene) {
   expect(verify(path("wide-gamut.jpg"), "webp"),
          {"Color profile: Display P3, will be dropped"});
 
+  // The right primaries aren't enough, the tone curve has to fit too.
+  auto dropped = [&](const Bytes &icc) {
+    const auto text = verify(save_png("curve.png", 2, 1, 3, pixels, iccp(icc)), "png");
+    const std::string start = "aren't converted, so they ";
+    const auto found = text.find(start);
+    check((found == std::string::npos) ==
+              (text.find("dropped without a visible change") != std::string::npos),
+          "a warning or no visible change", text);
+    return found == std::string::npos
+               ? "nothing"
+               : text.substr(found + start.size(), text.find('\n', found) - found -
+                                                       start.size());
+  };
+  const auto web = [](const Bytes &curve, const char *extra = "cprt") {
+    return profile("sRGB", srgb_primaries, curve, extra);
+  };
+  const Bytes linear = bytes("curv") + Bytes(8);
+  const auto power = [](double gamma) {
+    return bytes("curv") + Bytes(4) + number(1, 4) +
+           number(static_cast<std::uint32_t>(gamma * 256), 2);
+  };
+  assert(dropped(web(srgb_curve)) == "nothing");
+  assert(dropped(web(srgb_table(64))) == "nothing");
+  assert(dropped(web(function(4, {2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045, 0,
+                                  0}))) == "nothing");
+  assert(dropped(web(linear)) == "will look darker");
+  assert(dropped(web(power(1.8))) == "will look darker");
+  assert(dropped(web(function(0, {1.8}))) == "will look darker");
+  assert(dropped(web(function(1, {1.8, 1, 0}))) == "will look darker");
+  assert(dropped(web(function(2, {2.4, 1, 0, 0.2}))) == "will look darker");
+  assert(dropped(web(power(3))) == "will look brighter");
+  assert(dropped(web(power(2.2))) == "can look different"); // only in dark areas
+  assert(dropped(web(srgb_curve, "A2B0")) == "can look different");
+  assert(dropped(web({})) == "can look different");
+  assert(dropped(gray_profile(srgb_curve)) == "nothing");
+  assert(dropped(gray_profile(linear)) == "will look darker");
+
+  // PNG files can also describe their colors without a profile.
+  auto color_data = [&](const Bytes &chunks, const char *format = "png") {
+    PlanOptions options;
+    options.purpose = "archive";
+    return verify(save_png("chunks.png", 2, 1, 3, pixels, chunks), format, options);
+  };
+  const auto gamma = [](int value) { return chunk("gAMA", number(value, 4)); };
+  const auto corners = [](const std::vector<int> &values) {
+    Bytes data;
+    for (const int value : values)
+      data = data + number(value, 4);
+    return chunk("cHRM", data);
+  };
+  const Bytes cicp = chunk("cICP", {9, 16, 0, 1}), intent = chunk("sRGB", {0});
+  const std::string warning = "Warning: the PNG color data is dropped, but the colors "
+                              "aren't converted, so they ";
+  expect(color_data(gamma(100000)),
+         {"PNG color data: gAMA 1 will be dropped", warning + "will look darker",
+          "For archiving: keep the original, the copy doesn't have the PNG color data"});
+  expect(color_data(gamma(35000)), {warning + "will look brighter"});
+  for (const Bytes &chunks :
+       {gamma(45455), intent + gamma(100000), gamma(100000) + intent,
+        corners({31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000}),
+        chunk("cICP", {1, 13, 0, 1}) + gamma(100000)}) {
+    report = color_data(chunks);
+    expect(report, {"For archiving: keep the original too, the copy doesn't have the "
+                    "PNG color data"});
+    refuse(report, "Warning");
+  }
+  for (const Bytes &chunks :
+       {corners({31270, 32900, 68000, 32000, 26500, 69000, 15000, 6000}), cicp,
+        cicp + intent, intent + cicp})
+    expect(color_data(chunks), {warning + "can look different"});
+  refuse(verify(save_png("chunks.png", 2, 1, 1, {90, 200},
+                         corners({31270, 32900, 68000, 32000, 26500, 69000, 15000, 6000})),
+                "png"),
+         "Warning"); // grayscale has no primaries
+  // A profile is more important than gAMA.
+  report = color_data(iccp(srgb_profile) + gamma(100000));
+  expect(report, {"For archiving: keep the original too, the copy doesn't have the color "
+                  "profile or the PNG color data"});
+  refuse(report, "Warning");
+
   expect(verify(save("palette.png",
                      png(2, 1, 8, 3, {0, 1, 0}, chunk("PLTE", {1, 2, 3, 40, 50, 60}))),
                 "png"),
@@ -577,10 +797,19 @@ void test_color(const Scene &scene) {
       verify(gray, format.name);
   expect(verify(gray, "png"), {"Color: grayscale, preserved"});
   expect(verify(gray, "bmp"), {"Color: grayscale, stored as RGB"});
-  // Four color channels, without the pixels.
-  assert(read_file_info(save("cmyk.jpg", Bytes{0xff, 0xd8} +
-                                             segment(0xc0, {8, 0, 1, 0, 1, 4})))
-             .cmyk);
+  // Four color channels, without the pixels. Their profile isn't a second problem,
+  // because the colors are converted.
+  const auto cmyk = save("cmyk.jpg", Bytes{0xff, 0xd8} +
+                                         segment(0xe2, bytes("ICC_PROFILE") +
+                                                           Bytes{0, 1, 1} + wide_profile) +
+                                         segment(0xc0, {8, 0, 1, 0, 1, 4}));
+  Image image;
+  assert(image.load(path("wide-gamut.png")));
+  std::ostringstream out;
+  assert(plan(out, image, cmyk, path("copy.png"), {}) == 0);
+  expect(out.str(), {"Color: CMYK, converted to RGB",
+                     "Color profile: Display P3, will be dropped"});
+  refuse(out.str(), "Warning: the color profile");
 
   // All kinds of images in all formats.
   save_png("text.png", scene.width, scene.height, 3, scene.text);
@@ -602,7 +831,8 @@ void test_purposes() {
   expect(advice("text.png", "png", "web"), {"For the web: .png fits"});
   expect(advice("photo.png", "webp", "web"), {"For the web: .webp fits"});
   expect(advice("photo.png", "png", "web"),
-         {"For the web: .png fits, but photos are much smaller as .webp or .jpg"});
+         {"For the web: .png fits, but photos are usually much smaller as .webp or "
+          ".jpg"});
   const auto size = [](const char *format) {
     Image image;
     const auto file = path(std::string("size.") + format);
@@ -623,11 +853,26 @@ void test_purposes() {
           ", because every save as .jpg loses more detail"});
   expect(advice("photo.png", "png", "edit"),
          {"For editing: .png fits, saving it again loses nothing"});
-  for (const char *input : {"deep.png", "bright.hdr", "layers.psd"})
+  for (const char *input : {"deep.png", "bright.hdr", "layers.psd", "wide-gamut.png"})
     refuse(advice(input, "png", "edit"), "For editing: .png fits");
+  expect(advice("deep.png", "png", "edit"),
+         {"For editing: work with the original, because no output keeps the 16-bit "
+          "precision"});
+  // No output keeps the animation, so no other format helps.
+  for (const char *format : {"png", "jpg", "webp"}) {
+    expect(advice("frames.gif", format, "edit"),
+           {"For editing: work with the original, because no output keeps the "
+            "animation"});
+    expect(advice("frames.gif", format, "archive"),
+           {"For archiving: keep the original, the copy doesn't have the animation"});
+    expect(advice("frames.gif", format, "web"),
+           {"For the web: use the original, because the copy isn't animated"});
+  }
   expect(advice("layers.psd", "png", "archive"),
-         {"For archiving: keep the original too, the copy doesn't have the 2 layers "
-          "and 1 extra channel or the metadata"});
+         {"For archiving: keep the original, the copy doesn't have the 2 layers and 1 "
+          "extra channel or the metadata"});
+  expect(advice("bright.hdr", "hdr", "archive"),
+         {"For archiving: .hdr keeps every pixel, but the metadata wasn't checked"});
   expect(advice("photo.png", "png", "archive"),
          {"For archiving: .png fits, every pixel is kept"});
   expect(advice("phone.jpg", "webp", "archive"),
@@ -672,6 +917,124 @@ void test_trial() {
   check(same.find(requested) == same.rfind(requested), "quality 75 once", same);
 }
 
+void test_trial_losses() {
+  auto lines = [](const char *input, const char *format, PlanOptions options = {}) {
+    options.trial = true;
+    const auto report = verify(path(input), format, options);
+    return report.substr(report.find("Trial encodes"));
+  };
+  auto ends = [](const std::string &report, const std::string &format,
+                 const std::string &text) {
+    const auto start = report.find("\n  ." + format);
+    const auto line = report.substr(start + 1, report.find('\n', start + 1) - start);
+    check(start != std::string::npos && line.size() > text.size() &&
+              line.compare(line.size() - text.size() - 1, text.size(), text) == 0,
+          '.' + format + " with \"" + text + '"', report);
+  };
+  // The colors stay the same, but something else is gone.
+  auto report = lines("gray-alpha.png", "bmp");
+  ends(report, "bmp", ", all pixels 0.0 / 0, transparency lost");
+  ends(report, "png", ", exact");
+  report = lines("dim.hdr", "png");
+  ends(report, "png", ", all pixels 0.0 / 0, HDR range lost");
+  ends(lines("dim.hdr", "hdr"), "hdr", ", exact");
+  PlanOptions options;
+  options.width = 7;
+  options.filter = ResizeFilter::Bilinear;
+  report = lines("bright.hdr", "hdr", options);
+  ends(report, "hdr", ", values rounded");
+  check(report.find(", after resizing):") != std::string::npos, "resizing", report);
+  ends(lines("photo.png", "hdr"), "hdr", ", values rounded");
+  report = lines("frames.gif", "png");
+  ends(report, "png", ", all pixels 0.0 / 0");
+  check(report.find(" bytes, no output keeps the animation\n") != std::string::npos,
+        "the animation", report);
+  ends(lines("deep.png", "png"), "png", " bytes, all pixels 0.0 / 0");
+}
+
+// With trial encodes, the advice for the web has to match their sizes.
+void test_measured_web_advice(const Scene &scene) {
+  const auto size = [](const char *input, const std::string &format) {
+    Image image;
+    const auto file = path("web." + format);
+    assert(image.load(path(input)) && image.convert(file));
+    return static_cast<double>(fs::file_size(file));
+  };
+  const auto advice = [](const char *input, const char *format) {
+    PlanOptions options;
+    options.purpose = "web";
+    options.trial = true;
+    return verify(path(input), format, options);
+  };
+  const auto close = [](double percent, double small, double large) {
+    return std::abs(percent - 100 * (large - small) / large) <= 0.5;
+  };
+  // Photos: the smallest one, whichever it is.
+  const double webp = size("photo.png", "webp"), jpg = size("photo.png", "jpg");
+  const std::string best = webp < jpg ? "webp" : "jpg", other = webp < jpg ? "jpg" : "webp";
+  auto report = advice("photo.png", "png");
+  check(close(number_after(report, "For the web: .png fits, but ." + best + " is "),
+              std::min(webp, jpg), size("photo.png", "png")),
+        "how much smaller ." + best + " is", report);
+  report = advice("photo.png", other.c_str());
+  check(close(number_after(report, "For the web: ." + other + " fits, but ." + best +
+                                       " is "),
+              std::min(webp, jpg), std::max(webp, jpg)),
+        "how much smaller ." + best + " is", report);
+  expect(advice("photo.png", best.c_str()),
+         {"For the web: ." + best + " fits and is the smallest format of the trial"});
+  report = advice("photo.png", "bmp");
+  check(number_after(report, "For the web: use ." + best + " (") == std::min(webp, jpg),
+        "the size of ." + best, report);
+  // Text: only .png keeps the edges, even if something else is smaller.
+  report = advice("text.png", "jpg");
+  check(number_after(report, "For the web: use .png (") == size("text.png", "png"),
+        "the size of .png", report);
+  // The left half is text and the right half a photo, so .png gets large.
+  Bytes mixed = scene.photo;
+  for (std::size_t i = 0; i < mixed.size(); ++i)
+    if (i / 3 % scene.width < 90)
+      mixed[i] = scene.text[i];
+  save_png("mixed.png", scene.width, scene.height, 3, mixed);
+  const double exact = size("mixed.png", "png");
+  const double lossy_webp = size("mixed.png", "webp"), lossy_jpg = size("mixed.png", "jpg");
+  assert(std::max(lossy_webp, lossy_jpg) < exact);
+  report = advice("mixed.png", "jpg");
+  check(number_after(report, "For the web: use .png (") == exact &&
+            close(number_after(report, lossy_webp < lossy_jpg ? "For the web: .webp is "
+                                                              : "For the web: .jpg is "),
+                  std::min(lossy_webp, lossy_jpg), exact),
+        "the size of .png, and of what is smaller", report);
+  // .tga files can be the smallest, but not for the web.
+  report = advice("two.png", "tga");
+  check(size("two.png", "tga") < size("two.png", "png") &&
+            !has(report, "For the web: use .tga"),
+        "a format for the web", report);
+  // The original can be better than every copy.
+  const auto photo = path("photo.png");
+  Image image;
+  assert(image.load(photo) && image.convert(path("small.jpg"), 40));
+  report = advice("small.jpg", "webp");
+  check(number_after(report, "For the web: the original is smaller than .webp, with ") ==
+            static_cast<double>(fs::file_size(path("small.jpg"))),
+        "the size of the original", report);
+  refuse(advice("photo.png", best.c_str()), "For the web: the original");
+  // An output that can't be written doesn't fit. WebP has no quality 0.
+  PlanOptions impossible;
+  impossible.quality = 0;
+  impossible.purpose = "web";
+  impossible.trial = true;
+  std::ostringstream out;
+  plan(out, image, photo, path("copy.webp"), impossible);
+  check(has(out.str(), "  .webp, quality 0: failed\n") &&
+            has(out.str(), "For the web: use .jpg (") &&
+            out.str().find("because .webp failed in the trial\n") != std::string::npos,
+        "another format", out.str());
+  // HDR files are for other programs, so the formats for the web are tried too.
+  report = advice("bright.hdr", "hdr");
+  check(has(report, "For the web: use .") && has(report, "  .png: "), ".png", report);
+}
+
 // Damaged files must not make the reader crash or hang.
 void test_damaged_files() {
   for (const char *name : {"phone.jpg", "wide-gamut.jpg", "tags.png", "wide-gamut.png",
@@ -702,6 +1065,8 @@ int main() {
   test_color(scene);
   test_purposes();
   test_trial();
+  test_trial_losses();
+  test_measured_web_advice(scene);
   test_damaged_files();
   fs::remove_all(directory);
 }

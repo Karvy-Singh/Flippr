@@ -20,10 +20,10 @@ through the bundled image decoder.
 Static WebP images (lossy or lossless) are decoded as RGB or RGBA by
 libwebp. Animated WebP files are rejected.
 
-GIF animation, PSD extra channels, image metadata, and color profiles are not
-preserved. 16-bit PNG, PSD and PNM files are read as 8-bit, and CMYK JPEGs are
-converted to RGB without their profile. [`flippr plan`](../README.md#plan) shows
-what an image would lose.
+GIF animation, PSD extra channels, image metadata, color profiles, and the color
+data of PNG files (gAMA, cHRM, sRGB and cICP) are not preserved. 16-bit PNG, PSD
+and PNM files are read as 8-bit, and CMYK JPEGs are converted to RGB without
+their profile. [`flippr plan`](../README.md#plan) shows what an image would lose.
 
 ### TIFF
 

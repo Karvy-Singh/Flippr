@@ -6,7 +6,7 @@
 #include <iomanip>
 #include <random>
 #include <sstream>
-#include <vector>
+#include <stdexcept>
 
 namespace {
 namespace fs = std::filesystem;
@@ -106,21 +106,16 @@ Errors compare(const Pixels &original, const Pixels &copy, int width, int height
   return errors;
 }
 
-struct Attempt {
-  std::string format;
-  int quality;
-};
-
 // The requested output, other qualities of it, and the usual alternatives.
-std::vector<Attempt> attempts(const Image &image, const std::string &format,
-                              int quality) {
-  std::vector<Attempt> result = {{format, quality}};
-  if (image.isHdr() && format == "hdr")
-    return result; // nothing else keeps the range
+std::vector<Trial> attempts(const Image &image, const std::string &format,
+                            const PlanOptions &options) {
+  std::vector<Trial> result = {{format, options.quality}};
   if (lossy(format))
     for (const int other : {95, 75, 50})
-      if (other != quality)
+      if (other != options.quality)
         result.push_back({format, other});
+  if (image.isHdr() && format == "hdr" && options.purpose != "web")
+    return result; // nothing else keeps the range
   auto loses_alpha = [&image](const std::string &name) {
     return image.isTransparent() && !keeps_alpha(name, image.channels());
   };
@@ -128,47 +123,59 @@ std::vector<Attempt> attempts(const Image &image, const std::string &format,
     const bool same = name == format || (name == "jpg" && format == "jpeg");
     if (!same && image.outputProblem(name).empty() &&
         (!loses_alpha(name) || loses_alpha(format)))
-      result.push_back({name, quality});
+      result.push_back({name, options.quality});
   }
   return result;
 }
 
-void print(std::ostream &out, const char *area, const Error &error) {
+std::string text(const char *area, const Error &error) {
+  std::ostringstream result;
   if (error.count)
-    out << ", " << area << ' ' << std::fixed << std::setprecision(1)
-        << error.sum / error.count << " / " << error.largest;
+    result << ", " << area << ' ' << std::fixed << std::setprecision(1)
+           << error.sum / error.count << " / " << error.largest;
+  return result.str();
+}
+
+// What the errors don't show, because they are about 8-bit colors.
+std::string losses(const Image &image, const Pixels &original, const Image &result,
+                   const Pixels &copy) {
+  std::string text;
+  for (std::size_t i = 3; i < original.size(); i += 4) {
+    if (original[i] != copy[i]) {
+      text += ", transparency lost";
+      break;
+    }
+  }
+  if (image.isHdr() && !result.isHdr())
+    text += ", HDR range lost";
+  if (result.isHdr() && image.roundsAsHdr())
+    text += ", values rounded";
+  return text;
 }
 }
 
-void trial(std::ostream &out, const Image &image, const std::string &input,
-           const std::string &format, int quality, HdrOptions hdr) {
+std::vector<Trial> trial(const Image &image, const std::string &format,
+                         const PlanOptions &options) {
   const TempFolder folder;
   Pixels original, copy;
-  if (!read_pixels(image, hdr, folder.path, original))
-    return;
-  out << "Trial encodes (average / largest error, of 255):\n"
-      << "  input: " << fs::file_size(input) << " bytes\n";
-  for (const auto &attempt : attempts(image, format, quality)) {
-    const auto file = (folder.path / ("trial." + attempt.format)).string();
+  if (!read_pixels(image, options.hdr, folder.path, original))
+    throw std::runtime_error("can't write to " + folder.path.string());
+  auto trials = attempts(image, format, options);
+  for (auto &one : trials) {
+    const auto file = (folder.path / ("trial." + one.format)).string();
     Image result;
-    out << "  ." << attempt.format;
-    if (lossy(attempt.format))
-      out << ", quality " << attempt.quality;
-    if (!image.convert(file, attempt.quality, hdr) || !result.load(file) ||
-        !read_pixels(result, hdr, folder.path, copy) ||
-        copy.size() != original.size()) {
-      out << ": failed\n";
+    if (!image.convert(file, one.quality, options.hdr) || !result.load(file) ||
+        !read_pixels(result, options.hdr, folder.path, copy) ||
+        copy.size() != original.size())
       continue;
-    }
     const auto errors = compare(original, copy, image.width(), image.height());
-    out << ": " << fs::file_size(file) << " bytes";
-    if (errors.all.largest == 0) {
-      out << ", exact";
-    } else {
-      print(out, "all pixels", errors.all);
-      print(out, "text and edges", errors.edges);
-      print(out, "gradients", errors.gradients);
-    }
-    out << '\n';
+    one.bytes = fs::file_size(file);
+    one.errors = text("all pixels", errors.all);
+    if (errors.all.largest)
+      one.errors += text("text and edges", errors.edges) +
+                    text("gradients", errors.gradients);
+    one.losses = losses(image, original, result, copy);
+    one.exact = original == copy && one.losses.empty();
   }
+  return trials;
 }

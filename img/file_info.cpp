@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <sstream>
 #include <vector>
 
 namespace {
@@ -43,17 +44,98 @@ struct Bytes {
   }
 };
 
-struct Point {
-  double x, y;
-};
+using Primaries = double[3][3]; // red, green and blue as XYZ
 
-double area(const Point &a, const Point &b, const Point &c) {
-  return std::abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
+// How many colors they can mix: the area of their triangle in the xy diagram.
+double gamut(const Primaries &colors) {
+  double x[3], y[3];
+  for (int i = 0; i < 3; ++i) {
+    const double sum = colors[i][0] + colors[i][1] + colors[i][2];
+    if (!(sum > 0))
+      return 0;
+    x[i] = colors[i][0] / sum;
+    y[i] = colors[i][1] / sum;
+  }
+  return std::abs((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])) / 2;
+}
+
+// What a tone curve of a profile makes of a value, both from 0 to 1.
+double light(Bytes curve, double value) {
+  if (curve.starts("para")) {
+    auto parameter = [&curve](int i) {
+      return static_cast<std::int32_t>(curve.number(12 + 4 * i, 4)) / 65536.0;
+    };
+    // (a * value + b) ^ power + e, but c * value + f below d
+    double a = 1, b = 0, c = 0, d = 0, e = 0, f = 0;
+    const auto type = curve.number(8, 2);
+    if (type >= 1) {
+      a = parameter(1);
+      b = parameter(2);
+      d = -b / a;
+    }
+    if (type == 2)
+      e = f = parameter(3);
+    if (type >= 3) {
+      c = parameter(3);
+      d = parameter(4);
+    }
+    if (type >= 4) {
+      e = parameter(5);
+      f = parameter(6);
+    }
+    return value < d ? c * value + f : std::pow(a * value + b, parameter(0)) + e;
+  }
+  const std::size_t count = curve.number(8, 4); // a table, or only the power
+  if (count == 0)
+    return value;
+  if (count == 1)
+    return std::pow(value, curve.number(12, 2) / 256.0);
+  const double position = value * (count - 1);
+  const auto index = static_cast<std::size_t>(position);
+  const double first = curve.number(12 + 2 * index, 2);
+  const double second = curve.number(12 + 2 * std::min(index + 1, count - 1), 2);
+  return (first + (position - index) * (second - first)) / 65535;
+}
+
+// The 8-bit sRGB value that is as bright.
+double srgb_value(double light) {
+  light = std::min(std::max(light, 0.0), 1.0);
+  return 255 * (light <= 0.0031308 ? 12.92 * light
+                                   : 1.055 * std::pow(light, 1 / 2.4) - 0.055);
+}
+
+// Compares the profile with sRGB, because files without one are shown like that.
+ColorShift compare(const Primaries &colors, const Bytes (&curves)[3], bool gray) {
+  for (const auto &curve : curves)
+    if (!curve.starts("curv") && !curve.starts("para"))
+      return ColorShift::Unknown;
+  // Adapted to the white point of profiles.
+  const Primaries srgb = {
+      {0.4361, 0.2225, 0.0139}, {0.3851, 0.7169, 0.0971}, {0.1431, 0.0606, 0.7141}};
+  bool same = true;
+  double middle = 0; // how much brighter the profile makes the middle tones
+  for (int i = 0; i < 3; ++i) {
+    for (int axis = 0; axis < 3; ++axis)
+      same = same && (gray || std::abs(colors[i][axis] - srgb[i][axis]) < 0.003);
+    for (int value = 0; value < 256; ++value)
+      same = same && std::abs(srgb_value(light(curves[i], value / 255.0)) - value) < 1;
+    middle += (srgb_value(light(curves[i], 0.5)) - 127.5) / 3;
+  }
+  if (same)
+    return ColorShift::None;
+  if (middle > 5)
+    return ColorShift::Darker;
+  if (middle < -5)
+    return ColorShift::Brighter;
+  return gamut(colors) > 1.02 * gamut(srgb) ? ColorShift::Paler : ColorShift::Unknown;
 }
 
 void read_profile(Bytes icc, FileInfo &info) {
   info.profile = true;
-  Point primaries[3] = {};
+  const bool gray = icc.from(16).starts("GRAYXYZ ");
+  Primaries primaries = {};
+  Bytes curves[3];
+  bool tables = false; // they replace the primaries and curves
   for (std::uint32_t i = 0; i < std::min(icc.number(128, 4), 100u); ++i) {
     const std::size_t entry = 132 + 12 * i;
     const Bytes tag = icc.part(entry, 4);
@@ -67,36 +149,25 @@ void read_profile(Bytes icc, FileInfo &info) {
       for (std::size_t at = 1; at < name.size; at += 2)
         info.profile_name += static_cast<char>(name.data[at]);
     }
-    const char *colors = "rgb";
+    tables |= tag.starts("A2B") || tag.starts("D2B");
     for (int color = 0; color < 3; ++color) {
-      if (tag.size < 4 || tag.data[0] != colors[color] ||
-          !tag.from(1).starts("XYZ"))
+      if (gray && tag.starts("kTRC"))
+        curves[color] = value;
+      if (tag.size < 4 || tag.data[0] != "rgb"[color])
         continue;
-      auto coordinate = [&](int axis) {
-        return static_cast<std::int32_t>(value.number(8 + 4 * axis, 4)) / 65536.0;
-      };
-      const double x = coordinate(0), y = coordinate(1), sum = x + y + coordinate(2);
-      if (sum > 0)
-        primaries[color] = {x / sum, y / sum};
+      if (tag.from(1).starts("TRC"))
+        curves[color] = value;
+      if (tag.from(1).starts("XYZ"))
+        for (int axis = 0; axis < 3; ++axis)
+          primaries[color][axis] =
+              static_cast<std::int32_t>(value.number(8 + 4 * axis, 4)) / 65536.0;
     }
   }
+  info.shift = tables ? ColorShift::Unknown : compare(primaries, curves, gray);
   info.profile_name.erase(
       std::remove_if(info.profile_name.begin(), info.profile_name.end(),
                      [](unsigned char c) { return c < ' ' || c > '~'; }),
       info.profile_name.end());
-
-  // The primaries of sRGB, adapted to the white point that profiles use.
-  const Point srgb[] = {{0.6484, 0.3309}, {0.3211, 0.5979}, {0.1559, 0.0660}};
-  const double size = area(primaries[0], primaries[1], primaries[2]);
-  bool same = size > 0;
-  for (int i = 0; i < 3; ++i)
-    same = same && std::abs(primaries[i].x - srgb[i].x) < 0.005 &&
-           std::abs(primaries[i].y - srgb[i].y) < 0.005;
-  const auto named = [&](const char *text) {
-    return info.profile_name.find(text) != std::string::npos;
-  };
-  info.srgb = (same || (size == 0 && named("sRGB"))) && !named("inear");
-  info.wide_gamut = size > 1.02 * area(srgb[0], srgb[1], srgb[2]);
 }
 
 // EXIF data is a small TIFF file, so this reads the tags of both.
@@ -114,7 +185,8 @@ void read_tags(Bytes tiff, FileInfo &info) {
     const auto length = tiff.number(entry + 4, 4, little);
     const auto value = tiff.number(entry + 8, 4, little);
     const auto small = tiff.number(entry + 8, 2, little);
-    switch (tiff.number(entry, 2, little)) {
+    const auto tag = tiff.number(entry, 2, little);
+    switch (tag) {
     case 0x0112:
       if (small >= 1 && small <= 8)
         info.orientation = static_cast<int>(small);
@@ -142,6 +214,11 @@ void read_tags(Bytes tiff, FileInfo &info) {
     case 0x8773:
       read_profile(tiff.part(value, length), info);
       break;
+    default: // descriptions, authors, dates, color data and private tags
+      info.other |= info.type == "TIFF" &&
+                    ((tag >= 0x010d && tag <= 0x0110) || tag == 0x011d ||
+                     tag == 0x012d || (tag >= 0x0131 && tag <= 0x013f && tag != 0x013d) ||
+                     tag >= 0x8000);
     }
   }
   if (resolution > 0 && (unit == 2 || unit == 3))
@@ -175,12 +252,16 @@ void read_resources(Bytes list, FileInfo &info) {
     case 1060:
       info.xmp = true;
       break;
+    default:
+      info.other = true;
     }
     list = list.from(10 + name + length + length % 2);
   }
 }
 
 void read_png(Bytes file, FileInfo &info) {
+  bool srgb = false, cicp = false;
+  ColorShift gamma = ColorShift::None, primaries = ColorShift::None;
   for (Bytes rest = file.from(8); rest.size >= 12;) {
     const std::size_t length = rest.number(0, 4);
     const Bytes type = rest.part(4, 4), data = rest.part(8, length);
@@ -199,6 +280,30 @@ void read_png(Bytes file, FileInfo &info) {
                    info);
       if (info.profile_name.empty())
         info.profile_name = name;
+    } else if (type.starts("cICP")) {
+      cicp = true;
+      srgb = data.number(0, 2) == 0x010d; // BT.709 primaries with the sRGB curve
+      info.color_chunks.push_back("cICP");
+    } else if (type.starts("sRGB")) {
+      srgb |= !cicp;
+      info.color_chunks.push_back("sRGB");
+    } else if (type.starts("gAMA")) {
+      const auto value = data.number(0, 4); // 45455 is meant for sRGB screens
+      if (value > 45455 * 1.05)
+        gamma = ColorShift::Darker;
+      else if (value && value < 45455 * 0.95)
+        gamma = ColorShift::Brighter;
+      std::ostringstream text;
+      text << "gAMA " << value / 100000.0;
+      info.color_chunks.push_back(text.str());
+    } else if (type.starts("cHRM")) {
+      // White, red, green and blue as x and y.
+      const int expected[] = {31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000};
+      for (int i = 0; i < 8; ++i)
+        if (file.number(25, 1) & 2 && // not for grayscale
+            std::abs(data.number(4 * i, 4) - 1.0 * expected[i]) > 500)
+          primaries = ColorShift::Unknown;
+      info.color_chunks.push_back("cHRM");
     } else if (type.starts("eXIf")) {
       read_exif(data, info);
     } else if (type.starts("pHYs") && data.number(8, 1) == 1) {
@@ -210,9 +315,16 @@ void read_png(Bytes file, FileInfo &info) {
     } else if (type.starts("fcTL")) {
       const auto divisor = data.number(22, 2);
       info.seconds += data.number(20, 2) / (divisor ? divisor : 100.0);
+    } else if (type.data[0] & 0x20 && !type.starts("tRNS") && !type.starts("fdAT")) {
+      info.other = true; // optional chunks start with a lower case letter
     }
     rest = rest.from(12 + length);
   }
+  // Viewers use cICP, or else the profile, sRGB, or gAMA with cHRM.
+  if (cicp)
+    info.shift = srgb ? ColorShift::None : ColorShift::Unknown;
+  else if (!info.profile && !srgb)
+    info.shift = gamma == ColorShift::None ? primaries : gamma;
 }
 
 void read_jpeg(Bytes file, FileInfo &info) {
@@ -242,6 +354,8 @@ void read_jpeg(Bytes file, FileInfo &info) {
       info.text = true;
     } else if (marker >= 0xc0 && marker <= 0xc2) {
       info.cmyk = data.number(5, 1) == 4;
+    } else if (marker > 0xe0 && marker <= 0xef && marker != 0xee) {
+      info.other = true; // 0xee only says how the colors are stored
     }
     rest = rest.from(2 + length);
   }
@@ -267,8 +381,18 @@ void read_gif(Bytes file, FileInfo &info) {
       if (rest.starts("\x21\xf9"))
         info.seconds += rest.number(4, 2, true) / 100.0;
       info.text |= rest.starts("\x21\xfe");
-      info.xmp |= rest.starts("\x21\xff\x0bXMP DataXMP");
-      info.profile |= rest.starts("\x21\xff\x0bICCRGBG1012");
+      info.other |= rest.starts("\x21\x01");
+      if (rest.starts("\x21\xff")) {
+        const Bytes name = rest.from(3);
+        if (name.starts("XMP DataXMP")) {
+          info.xmp = true;
+        } else if (name.starts("ICCRGBG1012")) {
+          info.profile = true;
+          info.shift = ColorShift::Unknown;
+        } else if (!name.starts("NETSCAPE2.0") && !name.starts("ANIMEXTS1.0")) {
+          info.other = true; // those two only say how often it repeats
+        }
+      }
       rest = rest.from(2);
     } else {
       break;
@@ -288,7 +412,10 @@ void read_webp(Bytes file, FileInfo &info) {
       read_profile(data, info);
     else if (rest.starts("EXIF"))
       read_exif(data, info);
-    info.xmp |= rest.starts("XMP ");
+    else if (rest.starts("XMP "))
+      info.xmp = true;
+    else if (!rest.starts("VP8") && !rest.starts("ALPH"))
+      info.other = true;
     rest = rest.from(8 + length + length % 2);
   }
 }
@@ -339,6 +466,7 @@ FileInfo read_file_info(const std::string &path) {
   const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(stream), {}};
   const Bytes file{bytes.data(), bytes.size()};
   FileInfo info;
+  info.bytes = bytes.size();
   if (file.starts("\x89PNG\r\n\x1a\n")) {
     info.type = "PNG";
     read_png(file, info);

@@ -206,14 +206,15 @@ Alternative: .tif keeps it (lossless, uncompressed)
 ```
 
 Each warning is followed by ways around it, if there are any. Flippr only
-suggests formats that your build supports and that can store the image.
+suggests formats and sizes that work with your build and your image.
 `Encoding` is only about the output format. Losses before that have their own
 lines, for example when a 16-bit PNG is read as 8-bit.
 
-The report also covers palettes, CMYK, color profiles, HDR pixels that would
-clip, animation frames, PSD layers, the EXIF rotation tag, GPS, IPTC and XMP.
-Profiles and metadata are only checked in PNG, JPEG, GIF, WebP, PSD, BMP and
-TIFF files.
+The report also covers palettes, CMYK, color profiles, PNG color data like gAMA,
+HDR pixels that would clip, animation frames, PSD layers, the EXIF rotation tag,
+GPS, IPTC and XMP. Profiles and metadata are only checked in PNG, JPEG, GIF,
+WebP, PSD, BMP and TIFF files. A profile is only called `dropped without a
+visible change` if its primaries and its tone curve are the ones of sRGB.
 
 Besides `--quality` and the HDR options, `plan` has these:
 
@@ -221,19 +222,26 @@ Besides `--quality` and the HDR options, `plan` has these:
   report warns if the image would be stretched or enlarged.
 - `--for web`, `--for edit` or `--for archive` adds advice for that purpose.
 - `--trial` encodes the image in a temporary folder, also in other formats and
-  qualities, and compares the results:
+  qualities, and compares the results. `--for web` then uses the measured sizes:
 
 ```text
 $ flippr plan screenshot.png screenshot.jpg --for web --trial
 ...
-For the web: use .png, because .jpg blurs the edges of text and logos
+For the web: use .png (34437 bytes), because .jpg blurs the edges of text and logos
+For the web: .webp is 34% smaller than .png, but not exact
+For the web: the original is smaller than .png, with 30143 bytes
 Trial encodes (average / largest error, of 255):
   input: 30143 bytes
   .jpg, quality 90: 46086 bytes, all pixels 0.5 / 20, text and edges 2.0 / 20, gradients 0.5 / 5
+  .jpg, quality 95: 61207 bytes, all pixels 0.3 / 11, text and edges 1.0 / 11, gradients 0.3 / 2
+  .jpg, quality 75: 33477 bytes, all pixels 1.1 / 41, text and edges 4.5 / 41, gradients 0.7 / 6
   .jpg, quality 50: 25222 bytes, all pixels 1.9 / 69, text and edges 7.8 / 69, gradients 1.2 / 5
   .webp, quality 90: 22602 bytes, all pixels 0.3 / 18, text and edges 0.9 / 18, gradients 0.5 / 2
   .png: 34437 bytes, exact
 ```
 
 The errors are listed for 8x8 blocks with sharp edges and with soft gradients
-too, because that's where artifacts show first.
+too, because that's where artifacts show first. They are about 8-bit colors, so
+other losses are named after them, like `transparency lost`, `HDR range lost` or
+`values rounded`. `exact` means that every pixel is the same, with its alpha and
+HDR values. Metadata isn't part of the comparison.

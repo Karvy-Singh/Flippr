@@ -372,6 +372,25 @@ std::size_t Image::clippedPixels(double exposure) const {
   return count;
 }
 
+bool Image::roundsAsHdr() const {
+  const std::size_t size = hdr_ ? hdr_data_.size() : ldr_.size();
+  for (std::size_t i = 0; i < size; i += channels_) {
+    float color[3], stored[3];
+    for (int channel = 0; channel < 3; ++channel) {
+      const std::size_t index = i + (channels_ < 3 ? 0 : channel);
+      color[channel] = hdr_ ? hdr_data_[index] : ldr_[index] / 255.0f;
+    }
+    // A pixel becomes three 8-bit numbers and an exponent. This is what stb
+    // does when it writes them and reads them again.
+    unsigned char bytes[4];
+    stbiw__linear_to_rgbe(bytes, color);
+    stbi__hdr_convert(stored, bytes, 3);
+    if (!std::equal(color, color + 3, stored))
+      return true;
+  }
+  return false;
+}
+
 bool Image::convert(const std::string &output, int quality,
                     HdrOptions hdr, const OutputCheck &check) const {
   const auto format = extension(output);
@@ -440,12 +459,15 @@ bool Image::write(const std::filesystem::path &path, const std::string &ext,
   return encoded && finish(file);
 }
 
+bool Image::canResize(int width, int height) const {
+  return width > 0 && height > 0 && width_ > 0 && height_ > 0 &&
+         width <= (std::numeric_limits<int>::max)() / channels_ / height;
+}
+
 bool Image::resize(int width, int height, ResizeFilter filter) {
-  if (width <= 0 || height <= 0 || width_ <= 0 || height_ <= 0)
+  if (!canResize(width, height))
     return false;
   const int channels = channels_;
-  if (width > (std::numeric_limits<int>::max)() / channels / height)
-    return false; // too large for the loops below
   if (filter == ResizeFilter::Bilinear) {
     if (hdr_)
       hdr_data_ =

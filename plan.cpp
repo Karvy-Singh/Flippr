@@ -93,6 +93,19 @@ std::string opens_in(const std::string &format) {
   return "browsers and almost every image program";
 }
 
+std::string looks(ColorShift shift) {
+  switch (shift) {
+  case ColorShift::Paler:
+    return "will look paler";
+  case ColorShift::Darker:
+    return "will look darker";
+  case ColorShift::Brighter:
+    return "will look brighter";
+  default:
+    return "can look different";
+  }
+}
+
 std::string without_rotation(int orientation) {
   switch (orientation) {
   case 2:
@@ -112,9 +125,10 @@ std::string without_rotation(int orientation) {
 class Report {
 public:
   Report(const Image &image, const FileInfo &file, std::string format,
-         const PlanOptions &options)
+         const PlanOptions &options, const std::vector<Trial> &trials)
       : image(image), file(file), format(std::move(format)), options(options),
-        resizing(options.width > 0 || options.height > 0) {}
+        trials(trials), resizing(options.width > 0 || options.height > 0),
+        rounded(this->format == "hdr" && image.roundsAsHdr()) {}
 
   void write(std::ostream &out, Size original) {
     geometry(original);
@@ -136,6 +150,8 @@ public:
     for (const auto *lines : {&facts, &advice})
       for (const auto &line : *lines)
         out << line << '\n';
+    if (!trials.empty())
+      write_trials(out);
   }
 
 private:
@@ -143,11 +159,14 @@ private:
   const FileInfo &file;
   const std::string format;
   const PlanOptions &options;
+  const std::vector<Trial> &trials;
   const bool resizing;
+  const bool rounded;          // .hdr can't store the exact values
   bool changes_pixels = false; // before they are encoded
   Texts facts;
   Texts advice;
-  Texts lost; // what a copy no longer has
+  Texts lost;            // what the copy doesn't have
+  Texts lost_everywhere; // and what no other output would have either
 
   void fact(const std::string &name, const std::string &value) {
     facts.push_back(name + ": " + value);
@@ -158,8 +177,17 @@ private:
       advice.push_back("Alternative: " + alternative);
   }
 
+  void lose(const std::string &what, bool everywhere = false) {
+    lost.push_back(what);
+    if (everywhere)
+      lost_everywhere.push_back(what);
+  }
+
   bool usable(const std::string &name) const {
     return supports(name, true) && image.outputProblem(name).empty();
+  }
+  bool loses_alpha(const std::string &name) const {
+    return image.isTransparent() && !keeps_alpha(name, image.channels());
   }
 
   // The outputs that keep everything Flippr reads from the image.
@@ -188,23 +216,31 @@ private:
     const double down = 100.0 * to.height / from.height;
     fact("Resolution", text(from) + " (" + proportions(from) + ") -> " + text(to) +
                            (stretched ? " (" + proportions(to) + ")" : ""));
-    fact("Scale", (stretched ? number(across, 0) + "% of the width and " +
-                                   number(down, 0) + "% of the height"
-                             : number(std::max(across, down), 0) + '%') +
+    auto scale_text = [](double value) {
+      return value < 0.1 ? "less than 0.1%" : number(value, value < 10 ? 1 : 0) + '%';
+    };
+    fact("Scale", (stretched ? scale_text(across) + " of the width and " +
+                                   scale_text(down) + " of the height"
+                             : scale_text(std::max(across, down))) +
                       ", nothing is cropped");
     if (to.width != from.width || to.height != from.height) {
       changes_pixels = true;
-      lost.push_back("the original resolution");
+      lose("the original resolution");
     }
     if (stretched) {
+      Texts alternatives;
       auto alone = [&](const char *option, int side, Size size) {
-        return std::string(option) + ' ' + std::to_string(side) +
-               " alone keeps the proportions (" + text(size) + ')';
+        // The other side can round to 0, or get too large.
+        if (image.canResize(size.width, size.height) &&
+            std::max(size.width, size.height) <= max_side(format))
+          alternatives.push_back(std::string(option) + ' ' + std::to_string(side) +
+                                 " alone keeps the proportions (" + text(size) + ')');
       };
+      alone("--width", to.width, scale(from, to.width, 0));
+      alone("--height", to.height, scale(from, 0, to.height));
       warn(text(to) + " stretches the image from " + proportions(from) + " to " +
                proportions(to),
-           {alone("--width", to.width, scale(from, to.width, 0)),
-            alone("--height", to.height, scale(from, 0, to.height))});
+           alternatives);
     }
     if (to.width > from.width || to.height > from.height) {
       Texts alternatives;
@@ -224,7 +260,7 @@ private:
                (file.type == "GIF" ? "the first GIF frame"
                                    : "the still image of this animated PNG"),
            {"keep the original, Flippr can't write animations"});
-      lost.push_back("the animation");
+      lose("the animation", true);
     }
     Texts parts;
     if (file.layers > 1)
@@ -236,19 +272,19 @@ private:
       warn('.' + format + " output keeps only the merged image, without its " +
                join(parts),
            {"keep the PSD for editing, Flippr can't write layers"});
-      lost.push_back("the " + join(parts));
+      lose("the " + join(parts), true);
     }
   }
 
   void transparency() {
-    const bool loses = !keeps_alpha(format, image.channels()) && image.isTransparent();
+    const bool loses = loses_alpha(format);
     fact("Transparency", loses ? "will be lost" : "preserved or not present");
     if (format == "tif" || format == "tiff")
       fact("TIFF", "single page, uncompressed");
     if (!loses)
       return;
     changes_pixels = true;
-    lost.push_back("the transparency");
+    lose("the transparency");
     Texts alternatives;
     for (const char *name : {"png", "webp", "tif"}) {
       // Never swap a lossless output for a lossy one.
@@ -262,36 +298,40 @@ private:
   }
 
   void precision() {
+    if (rounded) {
+      changes_pixels = true;
+      lose("the exact pixel values");
+    }
     if (image.isHdr()) {
-      fact("Precision", format == "hdr"
-                            ? "32-bit HDR, preserved"
-                            : "32-bit HDR is reduced to 8 bits per channel");
+      fact("Precision", rounded           ? "32-bit HDR, rounded for .hdr"
+                        : format == "hdr" ? "32-bit HDR, preserved"
+                                          : "32-bit HDR is reduced to 8 bits per channel");
       return;
     }
     if (file.sixteen_bit) {
       changes_pixels = true;
-      lost.push_back("the 16-bit precision");
+      lose("the 16-bit precision", true);
       warn("Flippr reads 16-bit values as 8-bit, so fine gradations are lost in "
            "every output",
            {"keep the original, Flippr can't write 16-bit images"});
     }
-    if (format == "hdr") {
-      changes_pixels = true;
+    if (rounded)
       warn(".hdr output rounds 8-bit values, by up to 2 of 255",
            {".png keeps them exactly"});
-    }
     const std::string bits =
         file.sixteen_bit ? "16 bits per channel are reduced to 8" : "8 bits per channel";
-    fact("Precision", format == "hdr" ? bits + ", rounded for .hdr" : bits);
+    fact("Precision", rounded ? bits + ", rounded for .hdr" : bits);
   }
 
   void dynamic_range() {
     if (!image.isHdr() || format == "hdr") {
-      fact("HDR", image.isHdr() ? "preserved" : "not present");
+      fact("HDR", !image.isHdr() ? "not present"
+                  : rounded      ? "range preserved"
+                                 : "preserved");
       return;
     }
     changes_pixels = true;
-    lost.push_back("the HDR range");
+    lose("the HDR range");
     const bool clamp = options.hdr.tone_map == ToneMap::Clamp;
     const std::size_t pixels =
         static_cast<std::size_t>(image.width()) * image.height();
@@ -322,7 +362,7 @@ private:
     if (file.cmyk) {
       fact("Color", "CMYK, converted to RGB");
       changes_pixels = true;
-      lost.push_back("the CMYK colors");
+      lose("the CMYK colors", true);
       warn("the CMYK colors are converted without a profile, so they can look "
            "different",
            {"convert the image to sRGB in an image editor first"});
@@ -336,6 +376,7 @@ private:
       fact("Color", "RGB, preserved");
     }
 
+    const bool visible = file.shift != ColorShift::None;
     if (file.type.empty()) {
       fact("Color profile", "not checked for this file type");
     } else if (!file.profile) {
@@ -343,15 +384,19 @@ private:
     } else {
       const std::string name =
           file.profile_name.empty() ? "unnamed" : file.profile_name;
-      fact("Color profile", name + (file.srgb ? ", dropped without a visible change"
-                                               : ", will be dropped"));
-      lost.push_back("the color profile");
-      if (!file.srgb && !file.cmyk)
-        warn(std::string("the color profile is dropped, but the colors aren't "
-                         "converted, so they ") +
-                 (file.wide_gamut ? "will look paler" : "can look different"),
-             {"convert the image to sRGB in an image editor first"});
+      fact("Color profile", name + (visible ? ", will be dropped"
+                                            : ", dropped without a visible change"));
+      lose("the color profile", visible);
     }
+    if (!file.color_chunks.empty()) {
+      fact("PNG color data", join(file.color_chunks) + " will be dropped");
+      lose("the PNG color data", visible);
+    }
+    if (visible && !file.cmyk)
+      warn(std::string("the ") + (file.profile ? "color profile" : "PNG color data") +
+               " is dropped, but the colors aren't converted, so they " +
+               looks(file.shift),
+           {"convert the image to sRGB in an image editor first"});
   }
 
   void metadata() {
@@ -374,9 +419,11 @@ private:
       found.push_back("text");
     if (file.dpi > 0)
       found.push_back(number(file.dpi, 0) + " DPI");
+    if (file.other)
+      found.push_back("other " + file.type + " data");
     fact("Metadata", found.empty() ? "none found" : join(found) + " will be dropped");
     if (!found.empty())
-      lost.push_back("the metadata");
+      lose("the metadata");
     if (file.orientation != 1)
       warn("the rotation tag will be dropped, so the image will be " +
                without_rotation(file.orientation),
@@ -394,43 +441,91 @@ private:
 
   void web() {
     const std::string start = "For the web: ";
+    if (file.gps)
+      advice.push_back(start + "the copy doesn't contain the GPS position");
+    if (file.frames > 1) {
+      advice.push_back(start + "use the original, because the copy isn't animated");
+      return;
+    }
     const bool graphic = is_graphic(image);
-    Texts best;
-    for (const char *name : {"webp", "jpg"})
-      if (!graphic && usable(name) &&
-          (!image.isTransparent() || keeps_alpha(name, image.channels())))
-        best.push_back(std::string(".") + name);
-    if (best.empty())
-      best.push_back(".png");
     std::string problem;
-    if (format == "bmp")
+    if (!trials.empty() && !trials.front().bytes)
+      problem = '.' + format + " failed in the trial";
+    else if (format == "bmp")
       problem = ".bmp files aren't compressed";
     else if (format != "png" && !lossy(format))
       problem = "most browsers don't show ." + format;
-    else if (image.isTransparent() && !keeps_alpha(format, image.channels()))
+    else if (loses_alpha(format))
       problem = '.' + format + " drops the transparency";
     else if (graphic && lossy(format))
       problem = '.' + format + " blurs the edges of text and logos";
+
+    // The smallest trial encode, and the smallest one that suits the image.
+    const Trial *smallest = nullptr, *best = nullptr;
+    for (const auto &one : trials) {
+      if (!one.bytes || one.quality != options.quality || loses_alpha(one.format) ||
+          (one.format != "png" && !lossy(one.format)))
+        continue;
+      if (!smallest || one.bytes < smallest->bytes)
+        smallest = &one;
+      if (!(graphic && lossy(one.format)) && (!best || one.bytes < best->bytes))
+        best = &one;
+    }
+    if (best) {
+      auto saving = [](const Trial &one, const Trial &than) {
+        return '.' + one.format + " is " +
+               percent(static_cast<std::size_t>(than.bytes - one.bytes),
+                       static_cast<std::size_t>(than.bytes)) +
+               " smaller";
+      };
+      const Trial &requested = trials.front();
+      std::string text = '.' + format + " fits";
+      if (!problem.empty())
+        text = "use ." + best->format + " (" + std::to_string(best->bytes) +
+               " bytes), because " + problem;
+      else if (best->bytes < requested.bytes)
+        text += ", but " + saving(*best, requested);
+      else if (smallest == best)
+        text += " and is the smallest format of the trial";
+      advice.push_back(start + text);
+      if (smallest->bytes < best->bytes)
+        advice.push_back(start + saving(*smallest, *best) + " than ." + best->format +
+                         ", but not exact");
+      const bool in_browsers = file.type == "PNG" || file.type == "JPEG" ||
+                               file.type == "WebP" || file.type == "GIF";
+      if (in_browsers && !resizing && file.bytes < best->bytes)
+        advice.push_back(start + "the original is smaller than ." + best->format +
+                         ", with " + std::to_string(file.bytes) + " bytes");
+      return;
+    }
+
+    Texts usual;
+    for (const char *name : {"webp", "jpg"})
+      if (!graphic && usable(name) && !loses_alpha(name))
+        usual.push_back(std::string(".") + name);
+    if (usual.empty())
+      usual.push_back(".png");
     if (!problem.empty())
-      advice.push_back(start + "use " + join(best, " or ") + ", because " + problem);
-    else if (format == "png" && best.front() != ".png")
-      advice.push_back(start + ".png fits, but photos are much smaller as " +
-                       join(best, " or "));
+      advice.push_back(start + "use " + join(usual, " or ") + ", because " + problem);
+    else if (format == "png" && usual.front() != ".png")
+      advice.push_back(start + ".png fits, but photos are usually much smaller as " +
+                       join(usual, " or "));
     else
       advice.push_back(start + '.' + format + " fits");
-    if (file.gps)
-      advice.push_back(start + "the copy doesn't contain the GPS position");
   }
 
   void edit() {
     const std::string start = "For editing: ";
-    if (lossy(format))
+    if (!lost_everywhere.empty())
+      advice.push_back(start + "work with the original, because no output keeps " +
+                       join(lost_everywhere, " or "));
+    else if (lossy(format))
       advice.push_back(start + "use " + join(lossless(), " or ") +
                        ", because every save as ." + format + " loses more detail");
-    else if ((image.isHdr() && format != "hdr") || file.sixteen_bit)
+    else if (image.isHdr() && format != "hdr")
       advice.push_back(start + "work with the original, because strong corrections of "
                                "8-bit values leave visible steps");
-    else if (changes_pixels || file.layers > 1 || file.extra_channels)
+    else if (changes_pixels)
       advice.push_back(start + "work with the original, because of the losses above");
     else
       advice.push_back(start + '.' + format + " fits, saving it again loses nothing");
@@ -438,6 +533,11 @@ private:
 
   void archive() {
     const std::string start = "For archiving: ";
+    if (!lost_everywhere.empty()) {
+      advice.push_back(start + "keep the original, the copy doesn't have " +
+                       join(lost, " or "));
+      return;
+    }
     if (lossy(format))
       advice.push_back(start + "use " + join(lossless(), " or ") +
                        ", because ." + format + " is lossy");
@@ -447,7 +547,31 @@ private:
       advice.push_back(start + "keep the original too, the copy doesn't have " +
                        join(lost, " or "));
     else if (!lossy(format) && !changes_pixels)
-      advice.push_back(start + '.' + format + " fits, every pixel is kept");
+      advice.push_back(start + '.' + format +
+                       (file.type.empty()
+                            ? " keeps every pixel, but the metadata wasn't checked"
+                            : " fits, every pixel is kept"));
+  }
+
+  void write_trials(std::ostream &out) const {
+    out << "Trial encodes (average / largest error, of 255"
+        << (resizing ? ", after resizing" : "") << "):\n"
+        << "  input: " << file.bytes << " bytes";
+    if (!lost_everywhere.empty())
+      out << ", no output keeps " << join(lost_everywhere, " or ");
+    out << '\n';
+    for (const auto &one : trials) {
+      out << "  ." << one.format;
+      if (lossy(one.format))
+        out << ", quality " << one.quality;
+      if (!one.bytes)
+        out << ": failed\n";
+      else
+        out << ": " << one.bytes << " bytes"
+            << (one.exact && lost_everywhere.empty() ? ", exact"
+                                                     : one.errors + one.losses)
+            << '\n';
+    }
   }
 };
 }
@@ -469,15 +593,16 @@ int plan(std::ostream &out, Image &image, const std::string &input,
     std::cerr << problem << '\n';
     return 1;
   }
-  const FileInfo file = read_file_info(input);
-  out << "Conversion analysis\n" << input << " -> " << output << '\n';
-  Report(image, file, format, options).write(out, original);
+  std::vector<Trial> trials;
   try {
     if (options.trial)
-      trial(out, image, input, format, options.quality, options.hdr);
+      trials = trial(image, format, options);
   } catch (const std::exception &error) {
     std::cerr << "Trial encodes failed: " << error.what() << '\n';
     return 1;
   }
+  const FileInfo file = read_file_info(input);
+  out << "Conversion analysis\n" << input << " -> " << output << '\n';
+  Report(image, file, format, options, trials).write(out, original);
   return 0;
 }

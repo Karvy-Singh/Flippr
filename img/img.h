@@ -35,6 +35,7 @@ public:
                HdrOptions hdr = {}, const OutputCheck &check = {}) const;
   bool resize(int width, int height,
               ResizeFilter filter = ResizeFilter::Nearest);
+  bool canResize(int width, int height) const;
 
   int width() const { return width_; }
   int height() const { return height_; }
@@ -47,6 +48,8 @@ public:
   std::string outputProblem(const std::string &format) const;
   // How many HDR pixels are brighter than 8-bit white at this exposure.
   std::size_t clippedPixels(double exposure) const;
+  // Whether .hdr output has to round the values.
+  bool roundsAsHdr() const;
 
   Image(const Image &) = delete;
   Image &operator=(const Image &) = delete;
