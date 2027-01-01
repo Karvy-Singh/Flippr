@@ -1,7 +1,7 @@
 #include "history.h"
+#include "img/formats.h"
 #include "img/img.h"
-#include <algorithm>
-#include <cctype>
+#include "plan.h"
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -9,35 +9,9 @@
 #include <string>
 
 namespace {
-struct Format {
-  const char *name;
-  bool input;
-  bool output;
-};
-
-constexpr Format formats[] = {
-    {"bmp", true, true},   {"dib", true, false},
-    {"gif", true, false},  {"hdr", true, true},
-    {"jpeg", true, true},  {"jpg", true, true},
-    {"jpe", true, false},  {"pgm", true, false},
-    {"pic", true, false},  {"png", true, true},
-    {"ppm", true, false},  {"psd", true, false},
-    {"tga", true, true},   {"webp", true, true},
-#ifdef FLIPPR_HAS_TIFF
-    {"tif", true, true},   {"tiff", true, true},
-#endif
-};
-
-bool supports(const std::string &name, bool output) {
-  for (const auto &format : formats)
-    if (name == format.name)
-      return output ? format.output : format.input;
-  return false;
-}
-
 void print_formats(bool output) {
   bool first = true;
-  for (const auto &format : formats) {
+  for (const auto &format : formats()) {
     if ((output && !format.output) || (!output && !format.input))
       continue;
     if (!first)
@@ -46,15 +20,6 @@ void print_formats(bool output) {
     first = false;
   }
   std::cout << '\n';
-}
-
-std::string extension(const std::string &path) {
-  std::string result = std::filesystem::path(path).extension().string();
-  if (!result.empty())
-    result.erase(result.begin());
-  std::transform(result.begin(), result.end(), result.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  return result;
 }
 
 void usage() {
@@ -66,7 +31,11 @@ void usage() {
                "                     [--filter nearest|bilinear] "
                "[--quality 1-100] [--force]\n"
                "       flippr inspect <input>\n"
-               "       flippr plan <input> <output> [HDR options]\n"
+               "       flippr plan <input> <output> [--quality 1-100] "
+               "[HDR options]\n"
+               "                   [--width <px>] [--height <px>] "
+               "[--filter nearest|bilinear]\n"
+               "                   [--for web|edit|archive] [--trial]\n"
                "       flippr history <output>\n"
                "       flippr undo <output> [--force]\n"
                "       flippr --list-formats\n"
@@ -82,8 +51,10 @@ bool parse_exposure(const std::string &text, double &value) {
          std::abs(value) <= 128;
 }
 
-bool lossy(const std::string &format) {
-  return format == "jpg" || format == "jpeg" || format == "webp";
+bool parse_int(const std::string &text, int lowest, int highest, int &value) {
+  std::istringstream input(text);
+  return (input >> value) && (input >> std::ws).eof() && value >= lowest &&
+         value <= highest;
 }
 
 // The settings that had an effect on the output, for its history.
@@ -114,44 +85,6 @@ int inspect(const std::string &path) {
                                  ? "yes"
                                  : "no")
             << "\n";
-  return 0;
-}
-
-int plan(const Image &image, const std::string &input,
-         const std::string &output, const std::string &exposure, ToneMap mode) {
-  const std::string output_format = extension(output);
-  const bool jpeg = output_format == "jpg" || output_format == "jpeg";
-  const bool tiff = output_format == "tif" || output_format == "tiff";
-  if (tiff && image.channels() < 3) {
-    std::cerr << "TIFF output requires RGB or RGBA pixels\n";
-    return 1;
-  }
-
-  std::cout << "Conversion analysis\n"
-            << input << " -> " << output << "\n"
-            << "Resolution: preserved\n"
-            << "Encoding: "
-            << (lossy(output_format) ? "lossy" : "lossless")
-            << "\n"
-            << "Transparency: "
-            << (jpeg && (image.channels() == 2 || image.channels() == 4)
-                    ? "will be lost"
-                    : "preserved or not present")
-            << "\n";
-  if (tiff)
-    std::cout << "TIFF: single page, 8 bits per channel, uncompressed\n";
-  if (image.isHdr() && output_format != "hdr") {
-    const bool clamp = mode == ToneMap::Clamp;
-    std::cout << "HDR: "
-              << (clamp ? "may be clipped when converted to 8-bit"
-                        : "tone mapped to 8-bit")
-              << "\nExposure: " << exposure << " EV\n"
-              << "Tone mapping: " << (clamp ? "clamp" : "reinhard") << '\n';
-  } else {
-    std::cout << "HDR: unchanged\n";
-  }
-  std::cout << "Metadata/color profiles: not preserved by the current backend"
-            << '\n';
   return 0;
 }
 
@@ -195,10 +128,9 @@ int resize_image(int argc, char *argv[]) {
   History::Step step{"resize", input, output};
   if (!step.load(image))
     return 1;
-  if (width <= 0)
-    width = image.width() * height / image.height();
-  if (height <= 0)
-    height = image.height() * width / image.width();
+  const Size size = scale({image.width(), image.height()}, width, height);
+  width = size.width;
+  height = size.height;
   if (!image.resize(width, height,
                     filter == "bilinear" ? ResizeFilter::Bilinear
                                          : ResizeFilter::Nearest)) {
@@ -256,16 +188,17 @@ int main(int argc, char *argv[]) {
 
   const std::string input = argv[first];
   const std::string output = argv[first + 1];
-  int quality = 90;
+  PlanOptions options;
+  int &quality = options.quality;
+  HdrOptions &hdr = options.hdr;
   bool force = false;
-  HdrOptions hdr;
-  std::string exposure = "0";
   bool hdr_requested = false;
+  bool filter_requested = false;
   for (int i = first + 2; i < argc; ++i) {
     const std::string option = argv[i];
     if (option == "--exposure" && i + 1 < argc) {
-      exposure = argv[++i];
-      if (!parse_exposure(exposure, hdr.exposure)) {
+      options.exposure = argv[++i];
+      if (!parse_exposure(options.exposure, hdr.exposure)) {
         std::cerr << "Exposure must be between -128 and 128 EV\n";
         return 2;
       }
@@ -283,17 +216,44 @@ int main(int argc, char *argv[]) {
       hdr_requested = true;
     } else if (!planning && option == "--force") {
       force = true;
-    } else if (!planning && option == "--quality" && i + 1 < argc) {
-      std::istringstream value(argv[++i]);
-      if (!(value >> quality) || !(value >> std::ws).eof() ||
-          quality < 1 || quality > 100) {
+    } else if (option == "--quality" && i + 1 < argc) {
+      if (!parse_int(argv[++i], 1, 100, quality)) {
         std::cerr << "Quality must be between 1 and 100\n";
         return 2;
       }
+    } else if (planning && (option == "--width" || option == "--height") &&
+               i + 1 < argc) {
+      int &side = option == "--width" ? options.width : options.height;
+      if (!parse_int(argv[++i], 1, 1 << 24, side)) {
+        std::cerr << "Width and height must be positive numbers\n";
+        return 2;
+      }
+    } else if (planning && option == "--filter" && i + 1 < argc) {
+      const std::string filter = argv[++i];
+      if (filter != "nearest" && filter != "bilinear") {
+        std::cerr << "Filter must be nearest or bilinear\n";
+        return 2;
+      }
+      options.filter =
+          filter == "bilinear" ? ResizeFilter::Bilinear : ResizeFilter::Nearest;
+      filter_requested = true;
+    } else if (planning && option == "--for" && i + 1 < argc) {
+      options.purpose = argv[++i];
+      if (options.purpose != "web" && options.purpose != "edit" &&
+          options.purpose != "archive") {
+        std::cerr << "--for must be web, edit or archive\n";
+        return 2;
+      }
+    } else if (planning && option == "--trial") {
+      options.trial = true;
     } else {
       std::cerr << "Unknown or incomplete option: " << option << '\n';
       return 2;
     }
+  }
+  if (filter_requested && !options.width && !options.height) {
+    std::cerr << "Specify --width or --height\n";
+    return 2;
   }
 
   const std::string in_ext = extension(input);
@@ -325,8 +285,12 @@ int main(int argc, char *argv[]) {
     std::cerr << "HDR options require HDR input and 8-bit output\n";
     return 2;
   }
+  if (hdr_requested && (options.width || options.height)) {
+    std::cerr << "HDR options work with convert, not with resize\n";
+    return 2;
+  }
   if (planning)
-    return plan(image, input, output, exposure, hdr.tone_map);
+    return plan(std::cout, image, input, output, options);
   const auto parameters = settings(image, out_ext, quality, hdr);
   if (!step.save(image, parameters, force, quality, hdr))
     return 1;

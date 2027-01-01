@@ -23,7 +23,8 @@ FetchContent_Declare(picosha2
   URL_HASH SHA256=6cf473a00c98298d3ddee0aed853e3c799791f49dbc01c996ea46cb248e85802)
 FetchContent_MakeAvailable(picosha2)
 
-add_library(flippr_image STATIC img/img.cpp atomic_write.cpp)
+add_library(flippr_image STATIC img/img.cpp img/formats.cpp
+  img/file_info.cpp atomic_write.cpp)
 target_include_directories(flippr_image PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(flippr_image PRIVATE webp)
 
@@ -50,8 +51,11 @@ target_link_libraries(flippr_history PUBLIC nlohmann_json::nlohmann_json
 target_compile_definitions(flippr_history PUBLIC
   FLIPPR_VERSION="${PROJECT_VERSION}")
 
+add_library(flippr_plan STATIC plan.cpp trial.cpp)
+target_link_libraries(flippr_plan PUBLIC flippr_image)
+
 add_executable(flippr main.cpp)
-target_link_libraries(flippr PRIVATE flippr_image flippr_history)
+target_link_libraries(flippr PRIVATE flippr_plan flippr_history)
 
 include(CTest)
 
@@ -68,7 +72,25 @@ if(BUILD_TESTING)
 
   add_test(NAME webp_plan COMMAND flippr plan plan-input.webp preview.webp)
   set_tests_properties(webp_plan PROPERTIES FIXTURES_REQUIRED plan_inputs
-    PASS_REGULAR_EXPRESSION "Encoding: lossy[\r\n]+Transparency: preserved or not present")
+    PASS_REGULAR_EXPRESSION "Encoding: lossy, quality 90[\r\n]+Transparency: preserved or not present")
+
+  add_executable(flippr_plan_tests tests/plan_test.cpp)
+  target_link_libraries(flippr_plan_tests PRIVATE flippr_plan)
+  add_test(NAME plan_promises COMMAND flippr_plan_tests)
+  add_test(NAME plan_options COMMAND flippr plan plan-input.webp preview.webp
+           --width 6 --filter bilinear --quality 40 --for web --trial)
+  set_tests_properties(plan_options PROPERTIES FIXTURES_REQUIRED plan_inputs
+    PASS_REGULAR_EXPRESSION "3x1 .3:1. -> 6x2.*lossy, quality 40.*For the web: .*Trial encodes.*[.]webp, quality 40: ")
+  # plan_promises checks that no temporary folder is left behind.
+  set_tests_properties(plan_promises plan_options PROPERTIES RESOURCE_LOCK trial)
+  add_test(NAME plan_unknown_purpose COMMAND flippr plan plan-input.webp
+           preview.png --for print)
+  set_tests_properties(plan_unknown_purpose PROPERTIES
+    PASS_REGULAR_EXPRESSION "^--for must be web, edit or archive")
+  add_test(NAME plan_filter_alone COMMAND flippr plan plan-input.webp
+           preview.png --filter bilinear)
+  set_tests_properties(plan_filter_alone PROPERTIES
+    PASS_REGULAR_EXPRESSION "^Specify --width or --height")
 
   add_test(NAME force_setup COMMAND ${CMAKE_COMMAND} -E copy plan-input.hdr
            force.png)
